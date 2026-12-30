@@ -125,6 +125,16 @@ data:
 | `clear_layer` | Rimuovi un layer |
 | `rename_profile` | Rinomina un profilo |
 | `save_profiles` | Salva su flash |
+| `get_profiles` | Restituisce l'elenco dei profili (azione YAML) |
+| `get_profile` | Restituisce un profilo completo (azione YAML) |
+
+## Esportazione JSON (v2.1)
+
+Home Assistant rifiuta gli stati oltre 255 caratteri: il JSON arriva quindi come
+**risposta di un'azione** ([`api.respond`](https://esphome.io/components/api/)).
+Le due azioni `get_profiles` e `get_profile` vanno aggiunte sotto `api: actions:`
+come in `the-circle.yaml`. Il sensore testuale `profiles_list` contiene solo
+`{"active":1,"rev":12}` e cambia a ogni modifica: la card capisce così quando rileggere.
 
 ## Risoluzione problemi
 

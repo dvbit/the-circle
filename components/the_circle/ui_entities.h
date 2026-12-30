@@ -172,6 +172,9 @@ class ActiveProfileSelect : public CircleSelect {
  public:
   void setup() override;
   void control(const std::string &value) override;
+
+ protected:
+  void publish_profile_(int index);
 };
 
 // ═══════════════════════════════════════════════════════════════════════════

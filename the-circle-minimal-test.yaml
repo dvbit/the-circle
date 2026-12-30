@@ -62,11 +62,11 @@ web_server:
 
 api:
   encryption:
-    key: "fpH+HCqYyRJ7D14B3IEmKf9YrDrzIEhtMQ9ppbu6N14="
+    key: !secret the_circle_api_key
 
 ota:
   - platform: esphome
-    password: "toorapi"
+    password: !secret the_circle_ota_password
 
 # ══════════════════════════════════════════════════════════════════════════
 # LED Strips — plain ESPHome lights, NO custom component.

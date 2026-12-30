@@ -100,20 +100,26 @@ void PrimitiveTypeSelect::control(const std::string &value) {
 // ── ActiveProfileSelect ──────────────────────────────────────────────────
 
 void ActiveProfileSelect::setup() {
-  int cur = this->circle_ ? this->circle_->get_current_profile() : 0;
-  char buf[16];
-  snprintf(buf, sizeof(buf), "Profile %d", cur + 1);
-  this->publish_state(std::string(buf));
+  // Follow every profile change, whatever caused it: touch pads, HA actions
+  // or the profile restored from flash.
+  if (this->circle_) {
+    this->circle_->set_on_profile_changed(
+        [this](int index) { this->publish_profile_(index); });
+  }
+  this->publish_profile_(this->circle_ ? this->circle_->get_current_profile() : 0);
+}
+
+void ActiveProfileSelect::publish_profile_(int index) {
+  this->publish_state("Profile " + std::to_string(index + 1));
 }
 
 void ActiveProfileSelect::control(const std::string &value) {
-  this->publish_state(value);
   if (!this->circle_) return;
   int idx = 0;
   if (value.size() > 8) {
     idx = atoi(value.c_str() + 8) - 1;
   }
-  this->circle_->on_set_profile(idx);
+  this->circle_->on_set_profile(idx);  // publishes the new state through the callback
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

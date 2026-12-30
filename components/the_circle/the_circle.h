@@ -33,8 +33,10 @@
 #include "storage.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
+#include <functional>
 #include <vector>
 
 namespace esphome {
@@ -77,6 +79,25 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   void set_lux_sensor(sensor::Sensor *s) { this->lux_sensor_ = s; }
   void set_presence_distance_sensor(sensor::Sensor *s) { this->presence_distance_sensor_ = s; }
   void set_buzzer_output(output::FloatOutput *o) { this->buzzer_output_ = o; }
+
+  /// Called with the new index each time the active profile changes.
+  void set_on_profile_changed(std::function<void(int)> &&callback) {
+    this->on_profile_changed_ = std::move(callback);
+  }
+
+  // ── JSON export, for the api.respond actions in the YAML ───────────────
+  // Home Assistant rejects states over 255 characters, so the JSON travels as
+  // an action response instead of a text sensor state.
+  // Ref: https://esphome.io/components/api/ (api.respond)
+
+  /// {"active":0,"count":10,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}
+  std::string export_profiles_list() { return this->serialize_profiles_list_(); }
+
+  /// Full configuration of one profile; empty string if the index is invalid.
+  std::string export_profile(int32_t profile) {
+    if (profile < 0 || profile >= this->num_profiles_) return "";
+    return this->serialize_profile_(profile);
+  }
 
   // ── Component lifecycle ────────────────────────────────────────────────
 
@@ -228,8 +249,9 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       resubscribe_all_entities_();
     }
 
-    // Publish initial profiles list
-    publish_profiles_list_();
+    // Publish the initial state
+    if (this->on_profile_changed_) this->on_profile_changed_(this->current_profile_);
+    notify_changed_();
 
     ESP_LOGI("the_circle", "Setup complete, %d profiles, %d layers/strip",
              this->num_profiles_, this->layers_per_strip_);
@@ -390,8 +412,8 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     this->current_profile_ = profile_index;
     ESP_LOGI("the_circle", "Active profile: %d (%s)",
              (int) profile_index, this->profiles_[profile_index].name);
-    // Update profiles list sensor (active index changed)
-    publish_profiles_list_();
+    if (this->on_profile_changed_) this->on_profile_changed_(profile_index);
+    notify_changed_();
   }
 
   /**
@@ -608,6 +630,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
     ESP_LOGI("the_circle", "Configured P%d S%d L%d: type=%d entity=%s",
              (int) profile, (int) strip, (int) layer, (int) type, entity_id.c_str());
+    notify_changed_();
   }
 
   /**
@@ -622,6 +645,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     auto &ly = this->profiles_[profile].layers[strip][layer];
     if (ly.primitive) {
       ly.primitive->colors[color_index] = Color(r, g, b);
+      notify_changed_();
     }
   }
 
@@ -645,6 +669,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     ly.primitive->threshold.colors[0] = Color(r0, g0, b0);
     ly.primitive->threshold.colors[1] = Color(r1, g1, b1);
     ly.primitive->threshold.colors[2] = Color(r2, g2, b2);
+    notify_changed_();
   }
 
   /**
@@ -657,6 +682,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     remove_bindings_for(profile, strip, layer);
     this->profiles_[profile].clear_layer(strip, layer);
     ESP_LOGI("the_circle", "Cleared P%d S%d L%d", (int) profile, (int) strip, (int) layer);
+    notify_changed_();
   }
 
   /**
@@ -688,6 +714,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
     ESP_LOGI("the_circle", "Bound P%d S%d L%d -> %s [%.1f, %.1f]",
              (int) profile, (int) strip, (int) layer, entity_id.c_str(), value_min, value_max);
+    notify_changed_();
   }
 
   /**
@@ -714,8 +741,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     if (profile < 0 || profile >= this->num_profiles_) return;
     this->profiles_[profile].set_name(name.c_str());
     ESP_LOGI("the_circle", "Profile %d renamed to: %s", (int) profile, name.c_str());
-    // Update profiles list sensor after rename
-    publish_profiles_list_();
+    notify_changed_();
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -723,8 +749,10 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   // ══════════════════════════════════════════════════════════════════════
 
   /**
-   * Service handler: export a specific profile's config as JSON.
-   * Publishes to profile_config_sensor_.
+   * Service handler: export a specific profile's config.
+   * Publishes to profile_config_sensor_: the whole JSON if it fits in a Home
+   * Assistant state (255 characters), otherwise only {"p":0,"rev":12}. The full
+   * JSON is always available through export_profile().
    *
    * JSON format (compact, only non-empty layers):
    * {"p":0,"n":"Clock","a":1,"s":[
@@ -744,6 +772,9 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     if (!this->profile_config_sensor_) return;
 
     std::string json = serialize_profile_(profile);
+    if (json.size() > MAX_HA_STATE_LEN) {
+      json = "{\"p\":" + std::to_string(profile) + ",\"rev\":" + std::to_string(this->revision_) + "}";
+    }
     this->profile_config_sensor_->publish_state(json);
     ESP_LOGD("the_circle", "Published profile %d config (%d bytes)", (int)profile, (int)json.size());
   }
@@ -753,7 +784,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
    * Publishes to profiles_list_sensor_.
    */
   void on_refresh_profiles_list() {
-    publish_profiles_list_();
+    notify_changed_();
   }
 
   /**
@@ -794,6 +825,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     this->profiles_[profile].set_control_layer(slot, prim);
     ESP_LOGI("the_circle", "Control layer P%d C%d: type=%d param0=%.1f entity=%s",
              (int)profile, (int)slot, (int)type, param0, entity_id.c_str());
+    notify_changed_();
   }
 
   /**
@@ -805,6 +837,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     if (slot < 0 || slot >= MAX_CONTROL_LAYERS) return;
     this->profiles_[profile].clear_control_layer(slot);
     ESP_LOGI("the_circle", "Cleared control layer P%d C%d", (int)profile, (int)slot);
+    notify_changed_();
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -1074,13 +1107,29 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   text_sensor::TextSensor *profiles_list_sensor_{nullptr};
   text_sensor::TextSensor *profile_config_sensor_{nullptr};
 
-  /**
-   * Publish the profiles overview list.
-   * JSON: {"active":0,"count":10,"profiles":[{"i":0,"n":"Clock"},...],"leds":[263,132,111]}
-   */
-  void publish_profiles_list_() {
-    if (!this->profiles_list_sensor_) return;
+  /// Longest state Home Assistant accepts.
+  static constexpr size_t MAX_HA_STATE_LEN = 255;
 
+  std::function<void(int)> on_profile_changed_{nullptr};
+  uint32_t revision_{0};
+
+  /**
+   * Tell Home Assistant that profiles changed.
+   * Publishes {"active":1,"rev":12} on the profiles list sensor: short enough
+   * for a state, and always different, so a card knows when to read again.
+   */
+  void notify_changed_() {
+    this->revision_++;
+    if (!this->profiles_list_sensor_) return;
+    this->profiles_list_sensor_->publish_state(
+        "{\"active\":" + std::to_string(this->current_profile_) +
+        ",\"rev\":" + std::to_string(this->revision_) + "}");
+  }
+
+  /**
+   * Serialize the profiles overview.
+   */
+  std::string serialize_profiles_list_() {
     std::string json = "{\"active\":";
     json += std::to_string(this->current_profile_);
     json += ",\"count\":";
@@ -1100,8 +1149,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       json += "\"}";
     }
     json += "]}";
-
-    this->profiles_list_sensor_->publish_state(json);
+    return json;
   }
 
   /**
@@ -1133,6 +1181,17 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
         json += serialize_layer_(l, ly.primitive);
       }
       json += "]}";
+    }
+
+    // Control layers (buzzer and gates): "i" is the slot
+    json += "],\"cl\":[";
+    bool first_control = true;
+    for (int c = 0; c < MAX_CONTROL_LAYERS; c++) {
+      auto &cl = prof.control_layers[c];
+      if (!cl.enabled || !cl.primitive) continue;
+      if (!first_control) json += ",";
+      first_control = false;
+      json += serialize_layer_(c, cl.primitive);
     }
     json += "]}";
     return json;
@@ -1233,9 +1292,10 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
    * Float to compact string (no trailing zeros).
    */
   static std::string to_string_compact_(float v) {
+    if (!std::isfinite(v)) return "0";  // NaN and infinity are not valid JSON
     if (v == (int)v) return std::to_string((int)v);
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%.1f", v);
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%.3f", v);  // 3 decimals: fractions such as 0.05 survive
     return std::string(buf);
   }
 };

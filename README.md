@@ -17,8 +17,8 @@ The Circle è un componente esterno ESPHome che trasforma 3 strip LED circolari 
 | Strip | Chip | LEDs | GPIO | Index |
 |-------|------|------|------|-------|
 | Inner Aura | SK9822 | 263 | D16/D17 (SPI) | 0 |
-| Outer Aura | APA102 | 132 | D19/D18 (SPI) | 1 |
-| Inner Glow | SK6812 RGBW | 111 | D26 | 2 |
+| Outer Aura | APA102 | 133 | D19/D18 (SPI) | 1 |
+| Inner Glow (optional) | SK6812 RGBW | 111 | D26 | 2 |
 
 All strips start at **12-o'clock (0°)** and run **clockwise** to 360°.
 
@@ -61,7 +61,7 @@ external_components:
 │  ├─ Renderer (painter's algorithm, ~60fps)        │
 │  ├─ Local sensors (BH1750, LD2410, buzzer)        │
 │  ├─ Flash persistence (NVS)                       │
-│  ├─ JSON export (text_sensor)                     │
+│  ├─ JSON export (action responses)                │
 │  └─ UI entities (select/number/text)              │
 └──────────────────────────────────────────────────┘
 ```
@@ -764,8 +764,10 @@ String states are automatically mapped: `home`→1, `not_home`→0, `on`→1, `o
 
 | Service | Description | Key params |
 |---------|-------------|------------|
-| `get_profile_config` | Export profile config as JSON | `profile` |
-| `refresh_profiles_list` | Refresh profiles overview | — |
+| `get_profile_config` | Publish profile config on the text sensor | `profile` |
+| `refresh_profiles_list` | Publish a new revision on the text sensor | — |
+| `get_profiles` | Return the profiles overview (YAML action) | — |
+| `get_profile` | Return one full profile (YAML action) | `profile` |
 
 ---
 
@@ -775,8 +777,8 @@ String states are automatically mapped: `home`→1, `not_home`→0, `on`→1, `o
 |-----------|--------|
 | Left | Previous profile (cycles 1→10→1) |
 | Right | Next profile (cycles 10→1→10) |
-| OK | (Available for custom binding) |
-| Esc | (Available for custom binding) |
+| OK | Next profile |
+| Esc | Previous profile |
 
 ---
 
@@ -788,7 +790,7 @@ the_circle:
   strips:
     - light_id: i_a        # Strip 0: Inner Aura
     - light_id: o_a        # Strip 1: Outer Aura
-    - light_id: i_g        # Strip 2: Inner Glow
+    - light_id: i_g        # Strip 2: Inner Glow (optional)
   num_profiles: 10
   layers_per_strip: 6
   # Local sensor references for control primitives
@@ -813,19 +815,37 @@ Copy to `config/packages/the_circle.yaml`.
 
 ---
 
-## JSON Export Sensors
+## JSON Export (v2.1)
 
-Two text sensors export the current configuration for external tools (custom cards):
+Home Assistant rejects states over 255 characters, so the JSON is returned as an **action response** ([`api.respond`](https://esphome.io/components/api/)). Add the two actions to your YAML (see `the-circle.yaml`):
 
-- `sensor.the_circle_profiles_list` — updated on boot, profile switch, rename:
-  ```json
-  {"active":0,"count":10,"leds":[263,132,111],"profiles":[{"i":0,"n":"Clock"},{"i":1,"n":"Energy"},...]}
-  ```
+```yaml
+api:
+  custom_services: true
+  homeassistant_states: true
+  actions:
+    - action: get_profiles
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda |-
+              root["data"] = id(circle).export_profiles_list();
+    - action: get_profile
+      supports_response: only
+      variables:
+        profile: int
+      then:
+        - api.respond:
+            data: !lambda |-
+              root["data"] = id(circle).export_profile(profile);
+```
 
-- `sensor.the_circle_profile_config` — on-demand via `get_profile_config` service:
-  ```json
-  {"p":0,"n":"Clock","s":[{"i":0,"l":[{"i":0,"t":1,"c":[[255,0,0],...],"p":[0,3,0,...],"int":255,"eid":"sensor.x","vn":0,"vx":360,"hv":45.0,"th":{"on":0}}]}]}
-  ```
+- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
+- `esphome.the_circle_get_profile` → `{"p":0,"n":"Clock","s":[{"i":0,"l":[{"i":0,"t":1,...}]}],"cl":[...]}` (`cl` = control layers)
+
+A strip that is not fitted reports 0 LEDs.
+
+The text sensor `profiles_list` holds only `{"active":1,"rev":12}`: it changes with every edit or profile switch, so a card knows when to read again. `profile_config` holds the whole profile if it fits, otherwise `{"p":1,"rev":12}`.
 
 ---
 

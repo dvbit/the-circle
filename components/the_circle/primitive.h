@@ -73,6 +73,15 @@ static inline int angle_to_led(float angle_deg, int num_leds) {
   return ((int)(a * num_leds / 360.0f)) % num_leds;
 }
 
+// ── Helper: LEDs covered by a clockwise arc ──────────────────────────────────
+// Number of steps from the first to the last LED. An arc of 360° or more covers
+// the whole ring: start and end fall on the same LED, so it needs its own case.
+static inline int arc_span(float start_deg, float end_deg, int num_leds) {
+  if (end_deg - start_deg >= 360.0f) return num_leds - 1;
+  int span = angle_to_led(end_deg, num_leds) - angle_to_led(start_deg, num_leds);
+  return span >= 0 ? span : span + num_leds;
+}
+
 // ── Base Primitive ───────────────────────────────────────────────────────────
 /**
  * Abstract base for all visual primitives.
@@ -228,19 +237,11 @@ struct ArcPrimitive : Primitive {
     Color c = effective_color(0);
 
     int led_start = angle_to_led(start, num_leds);
-    int led_end = angle_to_led(end, num_leds);
+    int span = arc_span(start, end, num_leds);
 
-    // Handle wrap-around: iterate from start to end clockwise
-    if (led_start <= led_end) {
-      for (int i = led_start; i <= led_end; i++)
-        buffer[i] = c;
-    } else {
-      // Wrap: start→end_of_strip, then 0→end
-      for (int i = led_start; i < num_leds; i++)
-        buffer[i] = c;
-      for (int i = 0; i <= led_end; i++)
-        buffer[i] = c;
-    }
+    // Clockwise from start to end, wrapping past the last LED
+    for (int i = 0; i <= span; i++)
+      buffer[(led_start + i) % num_leds] = c;
   }
 };
 
@@ -266,15 +267,7 @@ struct TrailPrimitive : Primitive {
     int mode = (int)params[2];  // 0 = solid, 1 = gradient
 
     int led_start = angle_to_led(start_angle, num_leds);
-    int led_end = angle_to_led(end_angle, num_leds);
-
-    // Calculate span handling wrap-around
-    int span;
-    if (led_end >= led_start) {
-      span = led_end - led_start;
-    } else {
-      span = (num_leds - led_start) + led_end;
-    }
+    int span = arc_span(start_angle, end_angle, num_leds);
     if (span == 0) return;
 
     Color c_start = effective_color(0);
@@ -346,12 +339,7 @@ struct GradientPrimitive : Primitive {
     float end = ha_bound ? (start + mapped_angle()) : params[1];
 
     int led_start = angle_to_led(start, num_leds);
-    int led_end = angle_to_led(end, num_leds);
-
-    // Calculate total span (handling wrap-around)
-    int span = (led_end >= led_start)
-                   ? (led_end - led_start)
-                   : (num_leds - led_start + led_end);
+    int span = arc_span(start, end, num_leds);
     if (span == 0) return;
 
     Color c_start = effective_color(0);

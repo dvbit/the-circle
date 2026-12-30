@@ -10,8 +10,7 @@
 
 substitutions:
   i_a_n_l: "263"    # Inner Aura LED count
-  o_a_n_l: "132"    # Outer Aura LED count
-  i_g_n_l: "111"    # Inner Glow LED count
+  o_a_n_l: "133"    # Outer Aura LED count (one less leaves a white LED at the end)
   alexa: "alexa_media_alexa_cucina"
 
 esphome:
@@ -22,7 +21,14 @@ esphome:
   # Ref: https://esphome.io/components/esphome/ (project: name/version)
   project:
     name: "dvbit.the-circle"
-    version: "1.9"
+    version: "2.1"
+  # From a cold start the LD2410 is not ready when the ESP32 first queries it:
+  # read its parameters again a few seconds later.
+  on_boot:
+    priority: -100
+    then:
+      - delay: 5s
+      - button.press: ld2410_query
 
 esp32:
   board: esp32dev
@@ -41,6 +47,9 @@ external_components:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  # Lower WiFi power: avoids a brownout reset at the first boot after an update.
+  # Ref: https://esphome.io/components/wifi/ (output_power)
+  output_power: 10dB
   manual_ip:
     static_ip: 192.168.2.172
     gateway: 192.168.2.1
@@ -61,7 +70,9 @@ web_server:
 
 ota:
   - platform: esphome
-    password: "toorapi"
+    # Uses the api encryption key, no separate password.
+    # Ref: https://esphome.io/components/ota/esphome/#encryption
+    encryption:
 
 # ── API – must enable custom_services and homeassistant_states ────────────
 # Ref: https://esphome.io/components/api/
@@ -69,15 +80,56 @@ ota:
 # homeassistant_states: allows subscribe_homeassistant_state() from C++
 api:
   encryption:
-    key: "fpH+HCqYyRJ7D14B3IEmKf9YrDrzIEhtMQ9ppbu6N14="
+    key: !secret the_circle_api_key
   custom_services: true
   homeassistant_states: true
+  # Read actions for The Circle Card. The JSON travels as an action response
+  # because Home Assistant rejects states over 255 characters.
+  # Ref: https://esphome.io/components/api/ (api.respond)
+  actions:
+    - action: get_profiles
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda |-
+              root["data"] = id(circle).export_profiles_list();
+    - action: get_profile
+      supports_response: only
+      variables:
+        profile: int
+      then:
+        - api.respond:
+            data: !lambda |-
+              root["data"] = id(circle).export_profile(profile);
 
 # ── Time ──────────────────────────────────────────────────────────────────
 time:
-  - platform: sntp
-    id: sntptime
-    timezone: Europe/Rome
+  - platform: homeassistant
+    id: ha_time
+
+# ── Clock hands ───────────────────────────────────────────────────────────
+# The HA angle sensors refresh once a minute only (templates that use now()),
+# so the seconds hand would stand still. Every layer of the active profile bound
+# to one of them gets its angle from the board clock instead, once a second.
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          auto now = id(ha_time).now();
+          if (!now.is_valid()) return;
+          const float sec = now.second * 6.0f;
+          const float min = now.minute * 6.0f + now.second * 0.1f;
+          const float hour = (now.hour % 12) * 30.0f + now.minute * 0.5f;
+          auto &profile = id(circle).get_profiles()[id(circle).get_current_profile()];
+          for (auto &strip : profile.layers) {
+            for (auto &layer : strip) {
+              if (!layer.enabled || layer.primitive == nullptr) continue;
+              const std::string &entity = layer.primitive->ha_entity_id;
+              if (entity == "sensor.the_circle_clock_sec_angle") layer.primitive->ha_value = sec;
+              else if (entity == "sensor.the_circle_clock_min_angle") layer.primitive->ha_value = min;
+              else if (entity == "sensor.the_circle_clock_hour_angle") layer.primitive->ha_value = hour;
+            }
+          }
 
 # ── I2C (BH1750 light sensor) ────────────────────────────────────────────
 i2c:
@@ -88,8 +140,8 @@ i2c:
 # ── UART (LD2410 presence sensor) ────────────────────────────────────────
 uart:
   id: ld2410_uart
-  tx_pin: GPIO27
-  rx_pin: GPIO35
+  tx_pin: GPIO14    # to LD2410 RX
+  rx_pin: GPIO35    # from LD2410 TX
   baud_rate: 256000
   parity: NONE
   stop_bits: 1
@@ -104,58 +156,50 @@ ld2410:
 # The Circle component takes control of their buffers for rendering.
 # ══════════════════════════════════════════════════════════════════════════
 
+# One separate hardware SPI bus per Aura, so their signals cannot mix
+# (fastled_spi puts both on the same bus on ESP32).
+# Ref: https://esphome.io/components/spi/
+spi:
+  - id: spi_inner
+    interface: spi2
+    clk_pin: GPIO17
+    mosi_pin: GPIO16
+  - id: spi_outer
+    interface: spi3
+    clk_pin: GPIO18
+    mosi_pin: GPIO19
+
 light:
+  # Each light sets on/off and brightness; the_circle draws the pixels.
+  # power_estimation dims the strip instead of exceeding the current limit.
+  # Ref: https://esphome.io/components/light/ (power_estimation)
   # ── Inner Aura (SK9822, 263 LEDs) ─────────────────────────────────────
-  - platform: fastled_spi
+  - platform: spi_led_strip
     id: i_a
+    spi_id: spi_inner
     icon: 'mdi:circle-double'
-    chipset: SK9822
-    data_pin: GPIO16
-    clock_pin: GPIO17
     num_leds: ${i_a_n_l}
-    rgb_order: BGR
+    power_estimation:
+      max_current_ma: 4500
+    data_rate: 1MHz
     name: "Inner Aura"
     default_transition_length: 0s
-    # LIMITAZIONE CORRENTE (stopgap): color_correct scala ogni canale, quindi
-    # riduce ~linearmente l'assorbimento. Abbassato 0.8→0.4 per evitare
-    # brownout/hang su fill pieni. Alza gradualmente se la corrente lo permette.
-    # NB: non è un vero limite in ampere (ESPHome non lo espone) — la soluzione
-    # definitiva è l'iniezione di alimentazione sul nastro.
     color_correct: [0.4, 0.4, 0.4]
 
-  # ── Outer Aura (APA102, 132 LEDs) ────────────────────────────────────
-  - platform: fastled_spi
+  # ── Outer Aura (APA102, 133 LEDs) ────────────────────────────────────
+  - platform: spi_led_strip
     id: o_a
+    spi_id: spi_outer
     icon: 'mdi:circle'
-    chipset: APA102
-    data_pin: GPIO19
-    clock_pin: GPIO18
     num_leds: ${o_a_n_l}
-    rgb_order: BGR
+    power_estimation:
+      max_current_ma: 2000
+    data_rate: 1MHz
     name: "Outer Aura"
     default_transition_length: 0s
-    # LIMITAZIONE CORRENTE (stopgap): vedi Inner Aura. 0.6→0.4.
     color_correct: [0.4, 0.4, 0.4]
 
-  # ── Inner Glow (SK6812 RGBW, 111 LEDs) ──────────────────────────────
-  # Clockless SK6812 → esp32_rmt_led_strip (driver RMT5 moderno).
-  # neopixelbus è DEPRECATO su ESP32 (RMT legacy, timing fragile; rimozione
-  # ≤ 2027.1). Percorso ufficiale per clockless WS2812/SK6812.
-  # Ref: https://esphome.io/components/light/esp32_rmt_led_strip/
-  # Mappatura da neopixelbus: type:GRBW + variant:SK6812  →
-  #   chipset:SK6812 + rgb_order:GRB + is_rgbw:true
-  - platform: esp32_rmt_led_strip
-    id: i_g
-    icon: 'mdi:radiobox-blank'
-    name: "Inner Glow"
-    pin: GPIO26
-    num_leds: ${i_g_n_l}
-    chipset: SK6812         # preset timing SK6812
-    rgb_order: GRB          # GRBW: ordine GRB + canale bianco dedicato
-    is_rgbw: true           # abilita il 4° canale (W)
-    default_transition_length: 0s
-    # LIMITAZIONE CORRENTE (stopgap): vedi Inner Aura. 0.6→0.4.
-    color_correct: [0.4, 0.4, 0.4]
+  # Inner Glow (strip 2) is not fitted. GPIO25 is reserved for a new strip.
 
 # ══════════════════════════════════════════════════════════════════════════
 # The Circle Component
@@ -164,8 +208,7 @@ the_circle:
   id: circle
   strips:
     - light_id: i_a    # Strip 0: Inner Aura, 263 LEDs
-    - light_id: o_a    # Strip 1: Outer Aura, 132 LEDs
-    - light_id: i_g    # Strip 2: Inner Glow, 111 LEDs
+    - light_id: o_a    # Strip 1: Outer Aura, 133 LEDs
   num_profiles: 10
   layers_per_strip: 6
   # Local sensor references for control primitives
@@ -276,14 +319,29 @@ output:
     id: buzzer_output
 
 rtttl:
+  id: buzzer
   output: buzzer_output
 
-# ── Capacitive touch DISABILITATO ────────────────────────────────────────
-# Touch commentato temporaneamente (interferenze/chatter in indagine).
-# Riabilitare esp32_touch: + i 4 binary_sensor esp32_touch per ripristinare
-# la navigazione profili via touch (Left/Right → prev/next_profile).
-# esp32_touch:
-#   setup_mode: False
+# Short beep (about 60 ms) on each touch.
+script:
+  - id: touch_beep
+    mode: single
+    then:
+      - rtttl.play:
+          id: buzzer
+          rtttl: "touch:d=32,o=6,b=120:c"
+
+button:
+  - platform: ld2410
+    ld2410_id: movement
+    query_params:
+      id: ld2410_query
+      name: "LD2410 Query Params"
+
+# ── Capacitive touch ──────────────────────────────────────────────────────
+# Ref: https://esphome.io/components/binary_sensor/esp32_touch/
+esp32_touch:
+  setup_mode: false
 
 binary_sensor:
   # ── Presence ──────────────────────────────────────────────────────────
@@ -297,55 +355,47 @@ binary_sensor:
       name: Still Target
 
   # ── Touch pads ────────────────────────────────────────────────────────
-  # Left = previous profile, Right = next profile (cycling at boundaries)
-  # Ref: spec "left and right touch sensor switch between profiles cycling"
-#   - platform: esp32_touch
-#     name: "Touch Left"
-#     id: touch_left
-#     pin: GPIO12
-#     threshold: 280
-#     on_click:
-#       min_length: 50ms
-#       max_length: 350ms
-#       then:
-#         - lambda: |-
-#             // Cycle to previous profile (wraps 0 → last)
-#             id(circle).prev_profile();
-#   - platform: esp32_touch
-#     name: "Touch Right"
-#     id: touch_right
-#     pin: GPIO2
-    # MITIGAZIONE chatter: il valore a riposo (~180-210) sedeva sopra la soglia
-    # 180 e il rumore scendeva sotto → trigger fantasma continui. Alzata a 235
-    # (sopra il rumore a riposo; un tocco reale scende a ~25-68). delayed_on_off
-    # filtra i picchi brevi. NB: usare delayed_on_off (combinato), non
-    # delayed_on + delayed_off separati (non debouncano correttamente, #463).
-#     threshold: 235
-#     filters:
-#       - delayed_on_off: 20ms
-#     on_click:
-#       min_length: 50ms
-#       max_length: 350ms
-#       then:
-#         - lambda: |-
-#             // Cycle to next profile (wraps last → 0)
-#             id(circle).next_profile();
-#   - platform: esp32_touch
-#     name: "Touch OK"
-#     id: touch_ok
-#     pin: GPIO15
-    # MITIGAZIONE chatter (come Touch Right): soglia 180 dentro il rumore a
-    # riposo (~180-210). Alzata a 235 + debounce. Tocco reale scende a ~68.
-#     threshold: 235
-#     filters:
-#       - delayed_on_off: 20ms
-#   - platform: esp32_touch
-#     name: "Touch Esc"
-#     id: touch_esc
-    # FIX conflitto pin: GPIO27 è il tx_pin dell'UART LD2410. Spostato su
-    # GPIO13 (touch T4), libero e touch-capable. Pad healthy (riposo ~492).
-#     pin: GPIO13
-#     threshold: 300
+  # Left / Esc = previous profile, Right / OK = next profile.
+  # A pad reads about 460-555 at rest and 70-260 when touched. delayed_on ignores
+  # spikes, delayed_off joins short gaps while a finger stays on the pad.
+  - platform: esp32_touch
+    name: "Touch Left"
+    id: touch_left
+    pin: GPIO27
+    threshold: 330
+    filters: &touch_filters
+      - delayed_on: 30ms
+      - delayed_off: 200ms
+    on_press:
+      - script.execute: touch_beep
+      - lambda: id(circle).prev_profile();
+  - platform: esp32_touch
+    name: "Touch Right"
+    id: touch_right
+    pin: GPIO15
+    threshold: 330
+    filters: *touch_filters
+    on_press:
+      - script.execute: touch_beep
+      - lambda: id(circle).next_profile();
+  - platform: esp32_touch
+    name: "Touch OK"
+    id: touch_ok
+    pin: GPIO2
+    threshold: 330
+    filters: *touch_filters
+    on_press:
+      - script.execute: touch_beep
+      - lambda: id(circle).next_profile();
+  - platform: esp32_touch
+    name: "Touch Esc"
+    id: touch_esc
+    pin: GPIO12    # also the relay pin: leave it unconnected
+    threshold: 330
+    filters: *touch_filters
+    on_press:
+      - script.execute: touch_beep
+      - lambda: id(circle).prev_profile();
   - platform: status
     name: Status
 

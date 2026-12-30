@@ -351,7 +351,7 @@ script:
           param1: 0
           param2: 0
           param3: 0
-          entity_id: "sensor.forno_program_progress"
+          entity_id: "sensor.forno_avanzamento_del_programma"
           value_min: 0
           value_max: 100
           intensity: 255
@@ -398,7 +398,7 @@ script:
           param1: 0
           param2: 0
           param3: 0
-          entity_id: "sensor.lavastoviglie_program_progress"
+          entity_id: "sensor.lavastoviglie_avanzamento_del_programma"
           value_min: 0
           value_max: 100
           intensity: 255
