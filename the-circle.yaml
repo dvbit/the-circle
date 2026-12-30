@@ -65,6 +65,10 @@ logger:
   level: INFO
 
 web_server:
+  # No firmware upload from the web page: it is neither encrypted nor
+  # password protected. The fallback hotspot still accepts one for recovery.
+  # Ref: https://esphome.io/components/web_server/
+  ota: false
   port: 80
   version: 3
 
