@@ -124,7 +124,7 @@ data:
 | `bind_entity` | Collega entità HA a un layer |
 | `clear_layer` | Rimuovi un layer |
 | `rename_profile` | Rinomina un profilo |
-| `save_profiles` | Salva su flash |
+| `save_profiles` | Salva su flash tutti i profili, control layer compresi (dalla v2.2) |
 | `get_profiles` | Restituisce l'elenco dei profili (azione YAML) |
 | `get_profile` | Restituisce un profilo completo (azione YAML) |
 

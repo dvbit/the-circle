@@ -812,6 +812,9 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
     prim->params[0] = param0;
 
+    // Drop the binding of the rule being replaced
+    remove_bindings_for(profile, -1, slot);
+
     // HA binding for buzzer and ha_presence_gate
     if (!entity_id.empty()) {
       prim->ha_entity_id = entity_id;
@@ -835,6 +838,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   void on_clear_control_layer(int32_t profile, int32_t slot) {
     if (profile < 0 || profile >= this->num_profiles_) return;
     if (slot < 0 || slot >= MAX_CONTROL_LAYERS) return;
+    remove_bindings_for(profile, -1, slot);
     this->profiles_[profile].clear_control_layer(slot);
     ESP_LOGI("the_circle", "Cleared control layer P%d C%d", (int)profile, (int)slot);
     notify_changed_();
@@ -879,6 +883,15 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
           subscribe_to_entity(p, s, l, ly.primitive->ha_entity_id);
           count++;
         }
+      }
+      // Control layers (buzzer, HA presence gate): strip = -1, layer = slot
+      for (int c = 0; c < MAX_CONTROL_LAYERS; c++) {
+        auto &cl = this->profiles_[p].control_layers[c];
+        if (!cl.enabled || !cl.primitive) continue;
+        if (!cl.primitive->ha_bound || cl.primitive->ha_entity_id.empty()) continue;
+
+        subscribe_to_entity(p, -1, c, cl.primitive->ha_entity_id);
+        count++;
       }
     }
     ESP_LOGI("the_circle", "Re-subscribed %d HA entity bindings", count);

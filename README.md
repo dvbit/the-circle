@@ -758,7 +758,7 @@ String states are automatically mapped: `home`→1, `not_home`→0, `on`→1, `o
 | `next_profile` | Cycle to next profile (wraps) | — |
 | `prev_profile` | Cycle to previous profile (wraps) | — |
 | `rename_profile` | Set profile name | `profile, name` |
-| `save_profiles` | Persist all profiles to flash | — |
+| `save_profiles` | Persist all profiles to flash, control layers included (since v2.2) | — |
 
 ### JSON Export Services
 

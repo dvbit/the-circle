@@ -7,10 +7,15 @@
  *
  * Storage layout:
  *   - 1 preference for global state (current_profile, version)
- *   - 1 preference per profile/strip/layer = up to 6×3×6 = 108 slots
+ *   - 1 preference per profile name
+ *   - 1 preference per profile/strip/layer = 10×3×6 = 180 slots
+ *   - 1 preference per profile/control slot = 10×4 = 40 slots (since v2.2)
  *
- * Each layer is serialized into a LayerData POD struct (~120 bytes).
- * Total flash usage: ~13 KB for 6 profiles × 3 strips × 6 layers.
+ * Each layer is serialized into a LayerData POD struct (~140 bytes), used for
+ * both visual and control layers: about 30 KB for 10 profiles.
+ *
+ * STORAGE_VERSION stays 1: control slots use new keys, so data saved by older
+ * firmware still loads and its control slots are simply empty.
  *
  * Ref: ESPHome preferences API
  *   https://esphome.io/api/core_2preferences_8h_source.html
@@ -220,8 +225,9 @@ inline Primitive *layer_data_to_primitive(const LayerData &data) {
  *
  * Layout:
  *   hash+0             = GlobalData
- *   hash+1..6          = ProfileNameData[0..5]
- *   hash+100+p*18+s*6+l = LayerData[profile][strip][layer]
+ *   hash+1..10          = ProfileNameData[0..9]
+ *   hash+100+p*18+s*6+l = LayerData[profile][strip][layer]   (100..279)
+ *   hash+400+p*4+c      = LayerData[profile][control slot]   (400..439)
  *
  * This ensures no collisions with other ESPHome components.
  */
@@ -231,6 +237,11 @@ inline uint32_t storage_hash(int offset) {
 
 inline uint32_t layer_hash(int profile, int strip, int layer) {
   return storage_hash(100 + profile * 18 + strip * 6 + layer);
+}
+
+// Control layers (buzzer, lux, mmWave and HA presence gates) of a profile
+inline uint32_t control_layer_hash(int profile, int slot) {
+  return storage_hash(400 + profile * MAX_CONTROL_LAYERS + slot);
 }
 
 /**
@@ -279,7 +290,24 @@ inline void save_to_flash(Profile *profiles, int num_profiles, int current_profi
     }
   }
 
-  ESP_LOGI("the_circle", "Saved %d active layers to flash", saved);
+  // Save each control layer. Empty slots are written too, so that a cleared
+  // rule does not come back after a restart.
+  int saved_control = 0;
+  for (int p = 0; p < num_profiles; p++) {
+    for (int c = 0; c < MAX_CONTROL_LAYERS; c++) {
+      LayerData ld;
+      primitive_to_layer_data(profiles[p].control_layers[c].primitive, ld);
+
+      auto control_pref =
+          global_preferences->make_preference<LayerData>(control_layer_hash(p, c));
+      control_pref.save(&ld);
+
+      if (ld.enabled) saved_control++;
+    }
+  }
+
+  ESP_LOGI("the_circle", "Saved %d active layers and %d control layers to flash",
+           saved, saved_control);
 }
 
 /**
@@ -339,7 +367,28 @@ inline bool load_from_flash(Profile *profiles, int num_profiles, int &current_pr
     }
   }
 
-  ESP_LOGI("the_circle", "Loaded %d active layers from flash", loaded);
+  // Load control layers (absent in data saved before v2.2: slots stay empty)
+  int loaded_control = 0;
+  for (int p = 0; p < num_profiles; p++) {
+    for (int c = 0; c < MAX_CONTROL_LAYERS; c++) {
+      LayerData ld;
+      auto control_pref =
+          global_preferences->make_preference<LayerData>(control_layer_hash(p, c));
+      if (!control_pref.load(&ld)) continue;
+
+      Primitive *prim = layer_data_to_primitive(ld);
+      if (!prim) continue;
+      if (!prim->is_control()) {  // never run a visual primitive as a rule
+        delete prim;
+        continue;
+      }
+      profiles[p].set_control_layer(c, prim);
+      loaded_control++;
+    }
+  }
+
+  ESP_LOGI("the_circle", "Loaded %d active layers and %d control layers from flash",
+           loaded, loaded_control);
   return true;
 }
 
