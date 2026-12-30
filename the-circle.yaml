@@ -242,6 +242,24 @@ select:
     active_profile:
       name: "Active Profile"
       icon: mdi:play-circle
+      # Choosing a profile (HA, web page or touch) also switches the rings on.
+      # Not in the first 15 s: the restored profile is published at start-up.
+      # Ref: https://esphome.io/components/select/ (on_value)
+      on_value:
+        - if:
+            condition:
+              lambda: return millis() > 15000;
+            then:
+              - if:
+                  condition:
+                    light.is_off: i_a
+                  then:
+                    - light.turn_on: i_a
+              - if:
+                  condition:
+                    light.is_off: o_a
+                  then:
+                    - light.turn_on: o_a
 
 # ── Editing numbers ──────────────────────────────────────────────────────
 number:
