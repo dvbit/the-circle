@@ -243,7 +243,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     // Ref: F5 – profiles survive reboot via NVS preferences
     int restored_profile = 0;
     if (this->storage_.load(this->profiles_, this->num_profiles_, restored_profile)) {
-      this->current_profile_ = restored_profile;
+      this->current_profile_ = this->base_profile_ = restored_profile;
       ESP_LOGI("the_circle", "Restored active profile: %d", restored_profile);
 
       // Re-subscribe to HA entities for all loaded bindings
@@ -260,10 +260,11 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
   /**
    * loop() – called every ~16ms.
-   * 1. Inject local sensor values into control primitives
-   * 2. Evaluate gates → if blocked, render black
+   * 1. Switch profile if an activate rule starts or ends
+   * 2. Inject local sensor values into control primitives
    * 3. Evaluate triggers (buzzer)
-   * 4. Render visual layers onto strips
+   * 4. Evaluate gates → if blocked, render black
+   * 5. Render visual layers onto strips
    */
   void loop() override {
     uint32_t now = millis();
@@ -273,7 +274,10 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     this->last_render_ms_ = now;
 
     // ── Continue a requested save, one slot per frame ────────────────
-    this->storage_.step(this->profiles_, this->num_profiles_, this->current_profile_);
+    this->storage_.step(this->profiles_, this->num_profiles_, this->base_profile_);
+
+    // ── Rules that show a profile (activate), whatever profile is shown ──
+    evaluate_activations_(now);
 
     Profile &active = this->profiles_[this->current_profile_];
 
@@ -307,7 +311,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   /// A restart must not cut a save short.
   /// Ref: esphome/core/component.h (on_safe_shutdown)
   void on_safe_shutdown() override {
-    this->storage_.finish(this->profiles_, this->num_profiles_, this->current_profile_);
+    this->storage_.finish(this->profiles_, this->num_profiles_, this->base_profile_);
   }
 
  private:
@@ -320,7 +324,16 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
   // ── Profiles ───────────────────────────────────────────────────────────
   Profile profiles_[MAX_PROFILES_DEFAULT];
-  int current_profile_{0};
+  int current_profile_{0};  // on the rings now
+  int base_profile_{0};     // where the activate rules go back to; the one saved to flash
+
+  // ── Activate rules in progress ────────────────────────────────────────
+  // Oldest first: the last one is shown. At most one per profile.
+  struct Activation {
+    int profile;
+    uint32_t started_ms;
+  };
+  std::vector<Activation> activations_;
   int num_profiles_{MAX_PROFILES_DEFAULT};
   int layers_per_strip_{MAX_LAYERS_DEFAULT};
 
@@ -421,10 +434,21 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       ESP_LOGW("the_circle", "Invalid profile index %d", (int) profile_index);
       return;
     }
-    this->current_profile_ = profile_index;
-    ESP_LOGI("the_circle", "Active profile: %d (%s)",
-             (int) profile_index, this->profiles_[profile_index].name);
-    if (this->on_profile_changed_) this->on_profile_changed_(profile_index);
+    // A choice made by hand, or by an automation, wins over the rules
+    if (!this->activations_.empty()) {
+      ESP_LOGI("the_circle", "Activate: %d rules in progress cancelled by the new choice",
+               (int) this->activations_.size());
+      this->activations_.clear();
+    }
+    this->base_profile_ = profile_index;
+    show_profile_(profile_index);
+  }
+
+  /// Put a profile on the rings and tell Home Assistant.
+  void show_profile_(int profile) {
+    this->current_profile_ = profile;
+    ESP_LOGI("the_circle", "Active profile: %d (%s)", profile, this->profiles_[profile].name);
+    if (this->on_profile_changed_) this->on_profile_changed_(profile);
     notify_changed_();
   }
 
@@ -492,6 +516,77 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     static const BuzzerNote *presets[] = {p0, p1, p2, p3, p4, p5};
     if (index < 0 || index > 5) return p0;
     return presets[index];
+  }
+
+  // ── Activate rules ─────────────────────────────────────────────────────
+  // Ref: docs/SPEC.md – "Release 3.3"
+
+  /// The activate rule of a profile, or nullptr.
+  ActivatePrimitive *activate_rule_(int profile) {
+    Primitive *prim = this->profiles_[profile].control_layers[ACTIVATE_SLOT].primitive;
+    return prim && prim->type == PRIM_ACTIVATE ? static_cast<ActivatePrimitive *>(prim) : nullptr;
+  }
+
+  /// Start the rules whose entity has turned on and end those that are over.
+  void evaluate_activations_(uint32_t now) {
+    bool changed = false;
+    for (int p = 0; p < this->num_profiles_; p++) {
+      auto *rule = activate_rule_(p);
+      if (!rule || !rule->take_trigger()) continue;
+      changed = true;
+
+      if (rule->stays()) {
+        // Nothing to go back to any more
+        ESP_LOGI("the_circle", "Activate: %s on, profile %d stays", rule->ha_entity_id.c_str(), p);
+        this->activations_.clear();
+        this->base_profile_ = p;
+        continue;
+      }
+      // The last rule started goes on top; if it was in progress, its time restarts
+      remove_activation_(p);
+      this->activations_.push_back({p, now});
+      if (rule->while_on()) {
+        ESP_LOGI("the_circle", "Activate: %s on, profile %d until it turns off",
+                 rule->ha_entity_id.c_str(), p);
+      } else {
+        ESP_LOGI("the_circle", "Activate: %s on, profile %d for %g s",
+                 rule->ha_entity_id.c_str(), p, rule->params[0]);
+      }
+    }
+
+    for (size_t i = 0; i < this->activations_.size();) {
+      const Activation &a = this->activations_[i];
+      auto *rule = activate_rule_(a.profile);
+      if (rule && (rule->while_on() ? rule->is_on() : now - a.started_ms < rule->duration_ms())) {
+        i++;
+        continue;
+      }
+      ESP_LOGI("the_circle", "Activate: rule of profile %d over", a.profile);
+      this->activations_.erase(this->activations_.begin() + i);
+      changed = true;
+    }
+    if (!changed) return;
+
+    const int wanted = this->activations_.empty() ? this->base_profile_ : this->activations_.back().profile;
+    if (wanted != this->current_profile_) show_profile_(wanted);
+  }
+
+  /// Forget a rule in progress. Returns whether there was one.
+  bool remove_activation_(int profile) {
+    for (size_t i = 0; i < this->activations_.size(); i++) {
+      if (this->activations_[i].profile != profile) continue;
+      this->activations_.erase(this->activations_.begin() + i);
+      return true;
+    }
+    return false;
+  }
+
+  /// End a rule in progress because it is being changed or removed.
+  void cancel_activation_(int profile) {
+    if (!remove_activation_(profile)) return;
+    ESP_LOGI("the_circle", "Activate: rule of profile %d cancelled", profile);
+    const int wanted = this->activations_.empty() ? this->base_profile_ : this->activations_.back().profile;
+    if (wanted != this->current_profile_) show_profile_(wanted);
   }
 
   /**
@@ -807,7 +902,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   /**
    * Configure a control layer on a profile.
    * @param profile  Profile index
-   * @param slot     0=buzzer, 1=lux_gate, 2=mmwave_gate, 3=ha_presence_gate
+   * @param slot     0=buzzer, 1=lux_gate, 2=mmwave_gate, 3=ha_presence_gate, 4=activate
    * @param type     Primitive type (14–17)
    * @param param0   Main parameter (sound preset / lux threshold / distance)
    * @param entity_id  HA entity for buzzer and ha_presence_gate
@@ -827,12 +922,29 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       return;
     }
 
+    // The activate rule has its own slot, and nothing else goes there
+    if ((prim_type == PRIM_ACTIVATE) != (slot == ACTIVATE_SLOT)) {
+      ESP_LOGW("the_circle", "Type %d does not go in slot %d (type %d is for slot %d only)",
+               (int) type, (int) slot, (int) PRIM_ACTIVATE, ACTIVATE_SLOT);
+      delete prim;
+      return;
+    }
+
     prim->params[0] = param0;
+    warn_corrected_params(*prim, profile, -1, slot);
+    if (entity_id.empty() && needs_entity(*prim)) {
+      ESP_LOGW("the_circle", "Control layer P%d C%d: type %d needs an entity",
+               (int) profile, (int) slot, (int) type);
+    }
 
     // Drop the binding of the rule being replaced
     remove_bindings_for(profile, -1, slot);
+    if (slot == ACTIVATE_SLOT) cancel_activation_(profile);
 
-    // HA binding for buzzer and ha_presence_gate
+    // Installed before the binding, so that a state already known reaches it
+    this->profiles_[profile].set_control_layer(slot, prim);
+
+    // HA binding for buzzer, ha_presence_gate and activate
     if (!entity_id.empty()) {
       prim->ha_entity_id = entity_id;
       prim->ha_bound = true;
@@ -842,7 +954,6 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       subscribe_to_entity(profile, -1, slot, entity_id);
     }
 
-    this->profiles_[profile].set_control_layer(slot, prim);
     ESP_LOGI("the_circle", "Control layer P%d C%d: type=%d param0=%.1f entity=%s",
              (int)profile, (int)slot, (int)type, param0, entity_id.c_str());
     notify_changed_();
@@ -856,6 +967,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     if (profile < 0 || profile >= this->num_profiles_) return;
     if (slot < 0 || slot >= MAX_CONTROL_LAYERS) return;
     remove_bindings_for(profile, -1, slot);
+    if (slot == ACTIVATE_SLOT) cancel_activation_(profile);
     this->profiles_[profile].clear_control_layer(slot);
     ESP_LOGI("the_circle", "Cleared control layer P%d C%d", (int)profile, (int)slot);
     notify_changed_();
@@ -917,7 +1029,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
           count++;
         }
       }
-      // Control layers (buzzer, HA presence gate): strip = -1, layer = slot
+      // Control layers (buzzer, HA presence gate, activate): strip = -1, layer = slot
       for (int c = 0; c < MAX_CONTROL_LAYERS; c++) {
         auto &cl = this->profiles_[p].control_layers[c];
         if (!cl.enabled || !cl.primitive) continue;
@@ -1039,9 +1151,9 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     for (const auto &sub : this->subscribed_entities_) {
       if (sub.entity_id == entity_id) {
         already_subscribed = true;
-        // Visual layers only: a buzzer must not sound because it was configured
-        Primitive *prim = strip >= 0 ? bound_primitive_(binding) : nullptr;
-        if (sub.received && prim) {
+        Primitive *prim = bound_primitive_(binding);
+        // Not for a buzzer: it must not sound because it was configured
+        if (sub.received && prim && prim->type != PRIM_BUZZER) {
           bool valid;
           float value = parse_state_(sub.state, valid);
           prim->on_state(sub.state, value, valid, millis());
@@ -1178,7 +1290,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     json += std::to_string(this->num_profiles_);
     json += ",\"layers\":";  // per strip, since v3.0
     json += std::to_string(this->layers_per_strip_);
-    json += ",\"types\":";  // highest visual type, since v3.1
+    json += ",\"types\":";  // highest type, since v3.1
     json += std::to_string(PRIM_MAX - 1);
     json += ",\"leds\":[";
     for (int s = 0; s < MAX_STRIPS; s++) {

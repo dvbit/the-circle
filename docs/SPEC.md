@@ -13,6 +13,7 @@ The work starts from firmware 2.2 and The Circle Card 1.2. The component stays g
 | 3.0 | Saving fix, 10 layers, free-memory and loop-time sensors | 2.0: 10 layers |
 | 3.1 | When, Mask, Rotate, Ticks | 2.1: the four new types |
 | 3.2 | Repeat, Wave, Countdown, Series | 2.2: the four new types |
+| 3.3 | Activate, a rule that shows its profile when a binary sensor turns on | 2.3: the new rule |
 
 Each release is compiled, reviewed and installed only after approval.
 
@@ -144,6 +145,31 @@ Colours equal sectors from a list of numbers in one entity, such as `0.12,0.15,0
 | Thresholds | Two limits and three colours | Green, yellow, red |
 
 Home Assistant limits a state to 255 characters. A missing or invalid value leaves its sector as drawn below.
+
+## Release 3.3: Activate rule
+
+### Activate (26)
+
+A rule of the profile, like buzzer, light, radar and presence. It has its own slot (4), one per profile. It is watched for all ten profiles, whichever is shown.
+
+| Setting | Meaning |
+|---|---|
+| Entity | Binary sensor of Home Assistant |
+| `param0` above 0 | The profile is shown for this many seconds (at most 86400), then the previous one returns |
+| `param0` = 0 | The profile stays |
+| `param0` = -1 | The previous profile returns when the sensor turns off; no time is counted |
+
+1. The rule starts when the sensor goes from off to on. If it turns on again while the time runs, the time restarts.
+2. With several rules in progress, the last one started is shown. When it ends, the one before it returns if it is still in progress, otherwise the starting profile.
+3. A profile chosen by hand, by touch or by an automation stays: the rules in progress are cancelled, and start again at the next turn-on.
+4. After a restart the starting profile returns. A sensor that is already on does not start the rule.
+5. While the sensor is unavailable or unknown nothing changes.
+6. The light, radar and presence rules still apply to the profile that is activated.
+7. Saving to flash keeps the starting profile as the current one, not the one shown by a rule.
+
+The actions do not change: `configure_control_layer` with slot 4, type 26 and `param0`. Saved data of earlier releases stays valid: the new slot has its own keys. `get_profiles` reports `types: 26`; card 2.3 offers the rule only from that value on.
+
+Acceptance: every point above is covered by `tests/test_layers.cpp`, and the saving by `tests/test_storage.cpp`.
 
 ## Example setups
 

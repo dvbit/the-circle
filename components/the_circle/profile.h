@@ -20,7 +20,8 @@ namespace the_circle {
 
 static const int MAX_STRIPS = 3;
 static const int MAX_LAYERS_DEFAULT = 10;
-static const int MAX_CONTROL_LAYERS = 4;  // buzzer, lux_gate, mmwave_gate, ha_presence_gate
+static const int MAX_CONTROL_LAYERS = 5;  // buzzer, lux_gate, mmwave_gate, ha_presence_gate, activate
+static const int ACTIVATE_SLOT = 4;       // the rule that shows the profile, since v3.3
 static const int MAX_PROFILES_DEFAULT = 10;
 static const int PROFILE_NAME_LEN = 16;
 
@@ -49,7 +50,7 @@ struct Layer {
  * Profile – named set of layers across all strips + control layers.
  *
  * Visual layers: layers[3 strips][10 layers] — painter's algorithm per strip.
- * Control layers: control_layers[4] — profile-level gates and triggers.
+ * Control layers: control_layers[5] — profile-level gates and triggers.
  *   Slot 0: buzzer
  *   Slot 1: lux_gate
  *   Slot 2: mmwave_gate

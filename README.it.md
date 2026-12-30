@@ -54,7 +54,7 @@ the_circle:
 Un **profilo** è un'immagine completa per tutti gli anelli. Sono 10 e se ne vede uno alla volta. Ogni profilo ha:
 
 - per ogni **anello** (Inner Aura, Outer Aura e il facoltativo Inner Glow), fino a 10 **livelli**;
-- fino a quattro **regole**, che valgono per tutto il profilo: un suono e tre condizioni per mostrarlo.
+- fino a cinque **regole**, che valgono per tutto il profilo: un suono, tre condizioni per mostrarlo e un sensore che lo richiama.
 
 Un livello contiene una **primitiva**: un disegno semplice, come un punto o una barra, oppure una modifica ad altri livelli, come una rotazione. Ha i suoi parametri, colori e luminosità, e può seguire un'entità di Home Assistant.
 
@@ -130,6 +130,8 @@ Sostituisce il primo colore del livello e funziona con Punto, Arco, Scia, Tinta 
 
 Le regole appartengono al profilo, non a un anello. Quelle di luce, radar e presenza devono essere tutte vere, altrimenti tutti gli anelli restano spenti. La regola del cicalino suona soltanto, e solo per il profilo mostrato.
 
+La regola di attivazione è diversa: vale per tutti i profili, anche per quelli non in mostra. Quando il suo sensore si accende, il suo profilo prende il posto di quello sugli anelli, e poi glielo restituisce.
+
 ## Creare un profilo
 
 ### Con la card
@@ -176,7 +178,7 @@ data:
 | `name` | Massimo 15 caratteri | invariato |
 | `inner`, `outer` | Livelli di ogni anello, al massimo 10 | l'anello viene svuotato |
 | `glow` | Livelli dell'Inner Glow, se presente | invariato |
-| `rules` | `buzzer`, `max_lux`, `max_distance`, `presence` | tolte |
+| `rules` | `buzzer`, `max_lux`, `max_distance`, `presence`, `activate` | tolte |
 | `show` | Lo rende il profilo attivo | `true` |
 | `save` | Scrive tutti i profili in flash | `false` |
 
@@ -229,7 +231,7 @@ Lo script chiama le azioni della scheda, che puoi usare anche per cambiare un so
 
 ## Primitive
 
-Le primitive per i livelli sono 21, più 4 regole. Clicca un nome per le impostazioni e gli esempi.
+Le primitive per i livelli sono 21, più 5 regole. Clicca un nome per le impostazioni e gli esempi.
 
 **Forme**
 
@@ -983,6 +985,46 @@ rules:
   presence: binary_sensor.living_room_occupancy
 ```
 
+#### Attiva profilo
+
+![Attiva profilo](images/activate_profile.svg)
+
+`activate_profile` · tipo 26, slot 4
+
+Mostra il suo profilo quando un sensore binario si accende, qualunque sia il profilo in mostra in quel momento.
+
+Secondi: poi torna il profilo precedente. 0 = il profilo resta. -1 (`while_on: true` nello script) = il profilo precedente torna quando il sensore si spegne.
+
+- La regola parte quando il sensore passa da spento ad acceso. Se si riaccende prima della fine, il tempo riparte.
+- Se sono in corso due regole, si vede l'ultima partita. Quando finisce torna l'altra, se è ancora in corso.
+- Se scegli tu un profilo, o lo fa un'automazione, quello resta e le regole in corso si annullano. Ripartono alla prossima accensione del loro sensore.
+- Un sensore già acceso quando la scheda si riavvia non fa partire la regola. Un sensore non disponibile non cambia nulla.
+- Le altre regole del profilo valgono ancora: se quella della luce non è soddisfatta, gli anelli restano spenti.
+- Se salvi i profili mentre una regola è in corso, dopo un riavvio torna il profilo precedente.
+
+La regola richiede il firmware 3.3 e la card 2.3, e un sensore con stati acceso e spento.
+
+Esempio: **Mostra il profilo per 30 secondi quando suonano**
+
+```yaml
+rules:
+  activate: {entity: binary_sensor.doorbell_ringing, seconds: 30}
+```
+
+Esempio: **Mostra il profilo finché la TV è accesa**
+
+```yaml
+rules:
+  activate: {entity: binary_sensor.tv_on, while_on: true}
+```
+
+Esempio: **La sera passa a questo profilo e restaci**
+
+```yaml
+rules:
+  activate: {entity: binary_sensor.evening, seconds: 0}
+```
+
 ## Profili combinati
 
 Profili completi, fatti con più primitive. Ognuno è pronto da eseguire come azione di Home Assistant. `profile` è la posizione da usare, da 0 a 9: **il suo contenuto viene sostituito**. Aggiungi `save: true` per conservare il profilo dopo un riavvio della scheda. Nelle immagini il cerchio esterno è l'Inner Aura, e il tempo scorre più veloce del reale.
@@ -992,7 +1034,7 @@ Profili completi, fatti con più primitive. Ognuno è pronto da eseguire come az
 | [Orologio della sera](#orologio-della-sera) | [Energia adesso](#energia-adesso) | [Prezzi dell'energia](#prezzi-dellenergia) |
 | [Timer pomodoro](#timer-pomodoro) | [Chi è in casa](#chi-è-in-casa) | [Timer della pasta](#timer-della-pasta) |
 | [Vento](#vento) | [Temperatura in casa e fuori](#temperatura-in-casa-e-fuori) | [Allarme intrusione delle telecamere](#allarme-intrusione-delle-telecamere) |
-| [Qualità dell'aria](#qualità-dellaria) | [Forno e lavatrice](#forno-e-lavatrice) |  |
+| [Qualità dell'aria](#qualità-dellaria) | [Forno e lavatrice](#forno-e-lavatrice) | [Campanello](#campanello) |
 
 ### Orologio della sera
 
@@ -1241,9 +1283,10 @@ data:
     - {type: wave, params: [1, 60, 0.1, 1]}
   rules:
     buzzer: {sound: alarm, entity: input_boolean.pasta_ready}
+    activate: {entity: binary_sensor.pasta_in_progress, while_on: true}
 ```
 
-Per un altro formato cambia i secondi, il numero di tacche e i minuti dell'automazione. Per avere l'ultimo minuto in rosso, metti il primo limite appena sopra 100 diviso i minuti.
+Accendi `input_boolean.pasta_timer`: il profilo compare da solo, e quello precedente torna dopo il segnale. Per un altro formato cambia i secondi, il numero di tacche e i minuti dell'automazione. Per avere l'ultimo minuto in rosso, metti il primo limite appena sopra 100 diviso i minuti.
 
 <details>
 <summary>Aiutanti, sensori e automazioni per Home Assistant</summary>
@@ -1255,6 +1298,14 @@ input_boolean:
   pasta_ready:
     name: Pasta ready
 
+template:
+  - binary_sensor:
+      # Acceso dall'avvio del timer alla fine del segnale
+      - name: Pasta in progress
+        state: >
+          {{ is_state('input_boolean.pasta_timer', 'on')
+             or is_state('input_boolean.pasta_ready', 'on') }}
+
 automation:
   - alias: Pasta - ready
     id: pasta_ready
@@ -1265,12 +1316,13 @@ automation:
         for:
           minutes: 9
     actions:
-      - action: input_boolean.turn_off
-        target:
-          entity_id: input_boolean.pasta_timer
+      # Prima il segnale, poi il timer: il profilo non deve sparire nel mezzo
       - action: input_boolean.turn_on
         target:
           entity_id: input_boolean.pasta_ready
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.pasta_timer
       - delay:
           minutes: 1
       - action: input_boolean.turn_off
@@ -1407,9 +1459,10 @@ data:
     - {type: wave, params: [1, 60, 0.2, 1]}
   rules:
     buzzer: {sound: alarm, entity: binary_sensor.intrusion}
+    activate: {entity: binary_sensor.intrusion, seconds: 30}
 ```
 
-Disponi i quattro archi come le telecamere intorno alla casa. Segnalano una persona anche ad allarme spento. Gli anelli sono un segnale visivo, non un impianto di sicurezza.
+Se è in mostra un altro profilo, questo prende il suo posto per i 30 secondi. Disponi i quattro archi come le telecamere intorno alla casa. Segnalano una persona anche ad allarme spento. Gli anelli sono un segnale visivo, non un impianto di sicurezza.
 
 <details>
 <summary>Aiutanti, sensori e automazioni per Home Assistant</summary>
@@ -1481,35 +1534,68 @@ data:
     buzzer: {sound: success, entity: binary_sensor.oven_finished}
 ```
 
-### Mostrare un profilo solo quando serve
+### Campanello
 
-Un'automazione può cambiare profilo. Questa mostra il timer della pasta mentre è in corso, poi torna all'orologio:
+![Campanello](images/profile-doorbell.svg)
+
+Quando suonano, due archi blu girano e il cicalino suona. Dopo 30 secondi torna il profilo precedente.
 
 ```yaml
-automation:
-  - alias: The Circle - show the pasta timer
-    id: the_circle_show_pasta
-    triggers:
-      - trigger: state
-        entity_id: input_boolean.pasta_timer
-        to: "on"
-    actions:
-      - action: esphome.the_circle_set_profile
-        data:
-          profile_index: 5
-      # Fino alla fine del segnale, o 11 minuti se il timer viene annullato
-      - wait_for_trigger:
-          - trigger: state
-            entity_id: input_boolean.pasta_ready
-            to: "off"
-        timeout:
-          minutes: 11
-      - action: esphome.the_circle_set_profile
-        data:
-          profile_index: 0
+action: script.the_circle_load_profile
+data:
+  profile: 9
+  name: Doorbell
+  inner:
+    # Un arco…
+    - {type: arc, params: [0, 60], color: [0, 120, 255]}
+    # …e la sua copia di fronte
+    - {type: repeat, params: [2, 0]}
+    # Li fa girare
+    - {type: rotate, params: [0, 20]}
+  outer:
+    - {type: pulse, params: [60, 0.1, 1], color: [255, 255, 255]}
+  rules:
+    buzzer: {sound: chime, entity: binary_sensor.doorbell_ringing}
+    activate: {entity: binary_sensor.doorbell_ringing, seconds: 30}
 ```
 
-`profile_index` va da 0 a 9: "Profile 1" è 0.
+La regola richiede un sensore binario. Se il tuo campanello è un'entità evento, questo si accende per cinque secondi a ogni suonata. Gli anelli mostrano comunque il profilo per 30 secondi.
+
+<details>
+<summary>Aiutanti, sensori e automazioni per Home Assistant</summary>
+
+```yaml
+template:
+  - triggers:
+      - trigger: state
+        entity_id: event.doorbell
+        not_from:
+          - unavailable
+          - unknown
+        not_to:
+          - unavailable
+          - unknown
+    binary_sensor:
+      - name: Doorbell ringing
+        state: "{{ true }}"
+        auto_off:
+          seconds: 5
+```
+
+</details>
+
+### Mostrare un profilo solo quando serve
+
+La regola [Attiva profilo](#attiva-profilo) lo fa senza automazioni, come nel timer della pasta, nelle telecamere e nel campanello. Carica questi profili con `show: false` per lasciare sugli anelli quello attuale.
+
+Per una condizione che non è un sensore binario, crea un [sensore binario template](https://www.home-assistant.io/integrations/template/). Questo è acceso la sera:
+
+```yaml
+template:
+  - binary_sensor:
+      - name: Evening
+        state: "{{ now().hour >= 20 }}"
+```
 
 ## Azioni
 
@@ -1573,7 +1659,7 @@ api:
               root["data"] = id(circle).export_profile(profile);
 ```
 
-- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"types":25,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
+- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"types":26,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
 - `esphome.the_circle_get_profile` → `{"p":0,"n":"Clock","s":[{"i":0,"l":[{"i":0,"t":1,...}]}],"cl":[...]}` (`cl` = regole)
 
 Una strip non montata indica 0 LED. `types` è il tipo di primitiva più alto di questo firmware (dalla v3.1).
@@ -1595,9 +1681,9 @@ Le modifiche si perdono a un riavvio finché non le salvi, con la card, con `sav
 
 Per tenere d'occhio la scheda, `the-circle.yaml` aggiunge due sensori con il [componente debug](https://esphome.io/components/debug/): memoria libera (`Free Memory`) e durata del ciclo (`Loop Time`).
 
-### Aggiornare dalla 3.0 o dalla 3.1
+### Aggiornare dalla 3.0, 3.1 o 3.2
 
-Ricompila con la 3.2; i profili non cambiano. Per i tipi 18–21 serve la card 2.1, per i tipi 22–25 la card 2.2. Se torni a una versione precedente, i livelli con tipi che non conosce non vengono caricati.
+Ricompila con la 3.3; i profili non cambiano. Per i tipi 18–21 serve la card 2.1, per i tipi 22–25 la card 2.2, per la regola di attivazione (26) la card 2.3. Se torni a una versione precedente, i livelli con tipi che non conosce non vengono caricati.
 
 ### Aggiornare dalla 2.x
 
@@ -1625,6 +1711,7 @@ Imposta `layers_per_strip: 10` e ricompila. Per mostrare i nuovi livelli serve l
 | Un livello non si vede | Può coprirlo un livello successivo dello stesso anello |
 | Quando controlla i livelli sbagliati | Conta anche le posizioni vuote |
 | Il profilo è sparito dopo un riavvio | Non era stato salvato |
+| Il profilo cambia da solo | È partita la regola di attivazione di un altro profilo. Il log dice quale |
 
 ### Tasti touch che scattano da soli
 

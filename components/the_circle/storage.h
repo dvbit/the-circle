@@ -9,7 +9,7 @@
  *   - 1 preference for global state (current_profile, version)
  *   - 1 preference per profile name
  *   - 1 preference per profile/strip/layer = 10×3×10 = 300 slots
- *   - 1 preference per profile/control slot = 10×4 = 40 slots (since v2.2)
+ *   - 1 preference per profile/control slot = 10×5 = 50 slots (4 since v2.2, 5 since v3.3)
  *
  * Each layer is serialized into a LayerData POD struct (~140 bytes), used for
  * both visual and control layers: about 30 KB for 10 profiles.
@@ -227,11 +227,12 @@ inline Primitive *layer_data_to_primitive(const LayerData &data) {
  *   +0                   = GlobalData
  *   +1..10               = ProfileNameData[0..9]
  *   +100+p*18+s*6+l      = LayerData, layers 1-6    (100..279, same as v2.x)
- *   +400+p*4+c           = LayerData, control slot  (400..439, same as v2.2)
+ *   +400+p*4+c           = LayerData, control slots 0-3 (400..439, same as v2.2)
+ *   +440+p               = LayerData, control slot 4    (440..449, since v3.3)
  *   +500+p*12+s*4+(l-6)  = LayerData, layers 7-10   (500..619, since v3.0)
  *
- * The first two ranges must never move: they hold the profiles saved by the
- * previous versions. New layers get new keys instead.
+ * The ranges of the previous versions must never move: they hold the profiles
+ * already saved. New layers get new keys instead.
  */
 inline uint32_t storage_hash(int offset) {
   return STORAGE_HASH_BASE + (uint32_t)offset;
@@ -251,9 +252,16 @@ inline uint32_t layer_hash(int profile, int strip, int layer) {
                       (layer - LEGACY_LAYERS));
 }
 
-// Control layers (buzzer, lux, mmWave and HA presence gates) of a profile
+// Control slots stored in the original key range
+static const int LEGACY_CONTROL_LAYERS = 4;
+static_assert(MAX_CONTROL_LAYERS <= LEGACY_CONTROL_LAYERS + 1,
+              "More control slots need a new key range in control_layer_hash()");
+
+// Control layers of a profile: buzzer, lux, mmWave, HA presence; then activate
 inline uint32_t control_layer_hash(int profile, int slot) {
-  return storage_hash(400 + profile * MAX_CONTROL_LAYERS + slot);
+  if (slot < LEGACY_CONTROL_LAYERS)
+    return storage_hash(400 + profile * LEGACY_CONTROL_LAYERS + slot);
+  return storage_hash(440 + profile);
 }
 
 /**

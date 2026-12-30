@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
       for (int s = 0; s < MAX_STRIPS; s++) for (int l = 0; l < MAX_LAYERS_DEFAULT; l++) keys[layer_hash(p, s, l)]++;
       for (int c = 0; c < MAX_CONTROL_LAYERS; c++) keys[control_layer_hash(p, c)]++;
     }
-    CHECK(keys.size() == 1 + 10 + 300 + 40);
+    CHECK(keys.size() == 1 + 10 + 300 + 50);
   }
 
   // Empty flash, then everything full, then a restart
@@ -98,8 +98,10 @@ int main(int argc, char **argv) {
     a[p].set_name(("Name " + std::to_string(p)).c_str());
     for (int s = 0; s < MAX_STRIPS; s++) for (int l = 0; l < MAX_LAYERS_DEFAULT; l++) a[p].set_layer(s, l, sample(p, s, l));
     a[p].set_control_layer(0, create_primitive(PRIM_BUZZER));
+    a[p].set_control_layer(4, create_primitive(PRIM_ACTIVATE));
+    a[p].control_layers[4].primitive->params[0] = -1;
   }
-  CHECK(save(sa, a, 3) == 1 + 10 + 300 + 10);
+  CHECK(save(sa, a, 3) == 1 + 10 + 300 + 20);
   CHECK(flash.max_pending == 1);  // never more than one slot waiting in RAM
   CHECK(sb.load(b, N, active));
   CHECK(active == 3);
@@ -108,6 +110,7 @@ int main(int argc, char **argv) {
     for (int s = 0; s < MAX_STRIPS; s++) for (int l = 0; l < MAX_LAYERS_DEFAULT; l++)
       CHECK(same(a[p].layers[s][l].primitive, b[p].layers[s][l].primitive));
     CHECK(b[p].control_layers[0].primitive != nullptr);
+    CHECK(same(a[p].control_layers[4].primitive, b[p].control_layers[4].primitive));
   }
 
   // 20 saves in a row, each with one change: one write each, nothing accumulates
@@ -117,6 +120,9 @@ int main(int argc, char **argv) {
     CHECK(save(sb, b, 3) == 1);
   }
   CHECK(flash.objects == objects + 1);
+
+  // Keys of v2.2 for the first four rules
+  CHECK(control_layer_hash(2, 3) == storage_hash(411) && control_layer_hash(9, 4) == storage_hash(449));
 
   // A cleared layer stays cleared after a restart
   b[2].clear_layer(0, 8);

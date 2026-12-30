@@ -60,6 +60,8 @@ enum PrimitiveType : uint8_t {
   PRIM_WAVE,            // 23 – changes the brightness of what is below
   PRIM_COUNTDOWN,       // 24 – a ring that empties over a set time
   PRIM_SERIES,          // 25 – sectors colored from a list of numbers
+  // ── Rule (control, since v3.3) ─────────────────────────────────────
+  PRIM_ACTIVATE,        // 26 – shows its profile when an HA entity turns on
   PRIM_MAX
 };
 
@@ -1205,7 +1207,7 @@ struct SeriesPrimitive : Primitive {
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Control Primitives (non-visual, profile-level gates/triggers)
-// Stored in control_layers[4] per profile, evaluated before rendering.
+// Stored in control_layers[] per profile, evaluated before rendering.
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
@@ -1350,6 +1352,61 @@ struct HaPresenceGatePrimitive : Primitive {
   }
 };
 
+/**
+ * ACTIVATE – Shows the profile it belongs to when an HA entity turns on.
+ * Unlike the other rules it is watched whatever profile is shown.
+ *
+ * params[0] = seconds: then the previous profile comes back
+ *             0  = the profile stays
+ *             -1 = the previous profile comes back when the entity turns off
+ *
+ * This primitive only notices the changes; TheCircleComponent switches the
+ * profiles, because several rules can be in progress at the same time.
+ *
+ * Ref: docs/SPEC.md – "Release 3.3"
+ */
+struct ActivatePrimitive : Primitive {
+  static constexpr float WHILE_ON = -1.0f;
+
+  ActivatePrimitive() { type = PRIM_ACTIVATE; }
+
+  bool is_control() const override { return true; }
+  void render(Color *buffer, int num_leds, uint32_t now_ms) override {}
+
+  bool while_on() const { return params[0] < 0.0f; }
+  bool stays() const { return params[0] == 0.0f; }
+  uint32_t duration_ms() const { return (uint32_t) (params[0] * 1000.0f); }
+
+  void on_state(const std::string &state, float value, bool valid, uint32_t now_ms) override {
+    // unavailable and unknown change nothing: what was there before is kept
+    if (!valid) {
+      ha_valid = false;
+      return;
+    }
+    Primitive::on_state(state, value, valid, now_ms);
+    const bool on = value >= 0.5f;
+    // The first value after a restart, or for a new rule, never triggers
+    if (seen_ && on && !on_) triggered_ = true;
+    seen_ = true;
+    on_ = on;
+  }
+
+  /// Whether the entity has turned on since the last call.
+  bool take_trigger() {
+    const bool triggered = triggered_;
+    triggered_ = false;
+    return triggered;
+  }
+
+  /// The last valid state.
+  bool is_on() const { return on_; }
+
+ private:
+  bool seen_{false};
+  bool on_{false};
+  bool triggered_{false};
+};
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Factory function – creates a Primitive subclass by type enum
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1386,6 +1443,7 @@ inline Primitive *create_primitive(PrimitiveType type) {
     case PRIM_WAVE:             return new WavePrimitive();
     case PRIM_COUNTDOWN:        return new CountdownPrimitive();
     case PRIM_SERIES:           return new SeriesPrimitive();
+    case PRIM_ACTIVATE:         return new ActivatePrimitive();
     default:             return nullptr;
   }
 }
@@ -1400,11 +1458,12 @@ struct ParamRange {
 /// Whether a primitive does nothing useful without an entity.
 inline bool needs_entity(const Primitive &prim) {
   return prim.type == PRIM_WHEN || prim.type == PRIM_COUNTDOWN || prim.type == PRIM_SERIES ||
+         prim.type == PRIM_ACTIVATE ||
          (prim.type == PRIM_WAVE && (int) prim.params[0] == WavePrimitive::FOLLOW);
 }
 
 /**
- * Bring the parameters of a composition primitive to the nearest valid value.
+ * Bring the parameters of a primitive made since v3.1 to the nearest valid value.
  * Types 1–17 are left as they are, so profiles made earlier do not change.
  * @returns a bit for each corrected parameter (bit 0 = param0)
  *
@@ -1429,6 +1488,14 @@ inline uint8_t limit_params(Primitive &prim) {
       // Series: sectors, start
       {{0, 48, true}, {0, 360, false}, {0, 0, true}, {0, 0, true}},
   };
+  if (prim.type == PRIM_ACTIVATE) {
+    // Seconds, at most a day; any negative number means "while the entity is on"
+    const float v = prim.params[0];
+    if (!std::isfinite(v)) prim.params[0] = 0.0f;
+    else if (v < 0.0f) prim.params[0] = ActivatePrimitive::WHILE_ON;
+    else prim.params[0] = fminf(v, 86400.0f);
+    return prim.params[0] != v ? 1 : 0;
+  }
   if (prim.type < PRIM_WHEN || prim.type > PRIM_SERIES) return 0;
 
   uint8_t corrected = 0;

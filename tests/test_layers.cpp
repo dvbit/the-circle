@@ -246,7 +246,86 @@ static void test_json() {
   CHECK(circle.export_profile(0).find(
         "{\"i\":1,\"t\":2,\"c\":[[0,0,0],[0,0,0],[1,2,3]],\"p\":[0,0,0,0],\"int\":40,\"eid\":\"sensor.x\",\"vx\":360,"
         "\"hv\":12.500,\"th\":{\"on\":1,\"t1\":10,\"t2\":20,\"c\":[[0,1,2],[3,4,5],[6,7,8]]}}") != std::string::npos);
-  CHECK(circle.export_profiles_list().find("\"layers\":10,\"types\":25,\"leds\":[120,0,0]") != std::string::npos);
+  CHECK(circle.export_profiles_list().find("\"layers\":10,\"types\":26,\"leds\":[120,0,0]") != std::string::npos);
+}
+
+// ── Activate rule (type 26, slot 4) ──────────────────────────────────────────
+static void rule(int profile, float seconds, const char *entity) {
+  circle.on_configure_control_layer(profile, 4, PRIM_ACTIVATE, seconds, entity);
+}
+static int shown() { frame(); return circle.get_current_profile(); }
+static void set(const char *entity, bool on) { circle.receive(entity, on ? "on" : "off"); }
+
+static void test_activate() {
+  circle.on_set_profile(0);
+  // The first value never triggers, neither after a restart nor for a new rule
+  rule(3, 30, "binary_sensor.bell");
+  set("binary_sensor.bell", true); CHECK(shown() == 0);
+  set("binary_sensor.bell", false); CHECK(shown() == 0);
+  rule(3, 30, "binary_sensor.bell");  // the state is known already: still the first value
+  // For a time: back at the end, whatever the sensor does; a new trigger restarts it
+  set("binary_sensor.bell", true); CHECK(shown() == 3);
+  set("binary_sensor.bell", false); frame(20000); CHECK(shown() == 3);
+  set("binary_sensor.bell", true); frame(); frame(20000); CHECK(shown() == 3);
+  frame(10000); CHECK(shown() == 0);
+  set("binary_sensor.bell", false);
+
+  // While on: only a valid "off" ends it, and the saved profile stays the previous one
+  rule(4, -1, "binary_sensor.pasta");
+  set("binary_sensor.pasta", false);
+  set("binary_sensor.pasta", true); CHECK(shown() == 4 && circle.base_profile_ == 0);
+  circle.receive("binary_sensor.pasta", "unavailable"); frame(100000); CHECK(shown() == 4);
+  set("binary_sensor.pasta", true); CHECK(shown() == 4);
+
+  // Two rules: the last wins, then the other one comes back
+  set("binary_sensor.bell", true); CHECK(shown() == 3);
+  frame(30000); CHECK(shown() == 4);
+  set("binary_sensor.bell", false); set("binary_sensor.bell", true); CHECK(shown() == 3);
+  set("binary_sensor.pasta", false); CHECK(shown() == 3);  // the one below ends first
+  frame(30000); CHECK(shown() == 0);
+  set("binary_sensor.bell", false);
+
+  // By hand: it stays, and the rules wait for the next time the sensor turns on
+  set("binary_sensor.pasta", true); CHECK(shown() == 4);
+  circle.next_profile(); CHECK(shown() == 5);
+  set("binary_sensor.pasta", false); CHECK(shown() == 5);
+  set("binary_sensor.pasta", true); CHECK(shown() == 4);
+  set("binary_sensor.pasta", false); CHECK(shown() == 5);
+
+  // 0 = it stays, and it is where the other rules go back to
+  rule(6, 0, "binary_sensor.night");
+  set("binary_sensor.night", false);
+  set("binary_sensor.pasta", true); CHECK(shown() == 4);
+  set("binary_sensor.night", true); CHECK(shown() == 6 && circle.base_profile_ == 6);
+  set("binary_sensor.night", false); set("binary_sensor.pasta", false); CHECK(shown() == 6);
+  set("binary_sensor.pasta", true); CHECK(shown() == 4);
+
+  // Changing or removing a rule in progress ends it
+  circle.on_clear_control_layer(4, 4); CHECK(shown() == 6);
+  set("binary_sensor.bell", true); CHECK(shown() == 3);
+  rule(3, 10, "binary_sensor.bell"); CHECK(shown() == 6);
+
+  // On its own profile nothing moves
+  circle.on_set_profile(3);
+  set("binary_sensor.bell", false); set("binary_sensor.bell", true); CHECK(shown() == 3);
+  frame(11000); CHECK(shown() == 3);
+
+  // Values, slot, entity, and the data for the card
+  int before = stub_warnings;
+  rule(3, -7, "binary_sensor.bell"); CHECK(stub_warnings == before + 1);
+  CHECK(circle.export_profile(3).find("{\"i\":4,\"t\":26,\"c\":[[255,255,255]],\"p\":[-1,0,0,0],\"eid\":\"binary_sensor.bell\"") != std::string::npos);
+  rule(3, 100000, "binary_sensor.bell"); CHECK(circle.activate_rule_(3)->params[0] == 86400);
+  before = stub_warnings;
+  rule(2, 5, ""); CHECK(stub_warnings == before + 1);
+  circle.on_configure_control_layer(2, 0, PRIM_ACTIVATE, 5, "a.b");  // wrong slot
+  circle.on_configure_control_layer(2, 4, PRIM_BUZZER, 0, "a.b");
+  CHECK(stub_warnings == before + 3 && circle.profiles_[2].control_layers[0].primitive == nullptr);
+
+  // A presence rule on an entity already known works at once
+  circle.on_configure_control_layer(3, 3, PRIM_HA_PRESENCE_GATE, 0, "binary_sensor.bell");
+  CHECK(circle.profiles_[3].evaluate_gates());
+  for (int p = 2; p <= 6; p++) for (int c = 3; c < 5; c++) circle.on_clear_control_layer(p, c);
+  circle.on_set_profile(0);
 }
 
 int main() {
@@ -265,6 +344,7 @@ int main() {
   test_series();
   test_limits();
   test_json();
+  test_activate();
   puts(failures ? "FAILED" : "all checks passed");
   return failures ? 1 : 0;
 }

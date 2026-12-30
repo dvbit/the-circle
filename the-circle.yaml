@@ -21,7 +21,7 @@ esphome:
   # Ref: https://esphome.io/components/esphome/ (project: name/version)
   project:
     name: "dvbit.the-circle"
-    version: "3.2.1"
+    version: "3.3"
   # From a cold start the LD2410 is not ready when the ESP32 first queries it:
   # read its parameters again a few seconds later.
   on_boot:

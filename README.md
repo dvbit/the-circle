@@ -54,7 +54,7 @@ the_circle:
 A **profile** is a complete picture for all the rings. There are 10 and one is shown at a time. Each profile has:
 
 - for each **ring** (Inner Aura, Outer Aura and the optional Inner Glow), up to 10 **layers**;
-- up to four **rules**, which apply to the whole profile: a sound, and three conditions to show it.
+- up to five **rules**, which apply to the whole profile: a sound, three conditions to show it, and a sensor that calls it up.
 
 A layer holds one **primitive**: a simple drawing, such as a dot or a bar, or a change to other layers, such as a rotation. It has its own parameters, colours and brightness, and can follow an entity of Home Assistant.
 
@@ -130,6 +130,8 @@ It replaces the first colour of the layer, and works with Dot, Arc, Trail, Solid
 
 Rules belong to the profile, not to a ring. The light, radar and presence rules must all be true, otherwise every ring stays dark. The buzzer rule only plays a sound and only for the profile that is shown.
 
+The activation rule is different: it works for every profile, also those not shown. When its sensor turns on, its profile takes the place of the one on the rings, and then gives it back.
+
 ## Making a profile
 
 ### With the card
@@ -176,7 +178,7 @@ data:
 | `name` | Up to 15 characters | unchanged |
 | `inner`, `outer` | Layers of each ring, at most 10 | the ring is emptied |
 | `glow` | Layers of the Inner Glow, if fitted | unchanged |
-| `rules` | `buzzer`, `max_lux`, `max_distance`, `presence` | removed |
+| `rules` | `buzzer`, `max_lux`, `max_distance`, `presence`, `activate` | removed |
 | `show` | Make it the active profile | `true` |
 | `save` | Write all the profiles to flash | `false` |
 
@@ -229,7 +231,7 @@ The script calls the actions of the board, which you can also use to change a si
 
 ## Primitives
 
-There are 21 primitives for the layers and 4 rules. Click a name for its settings and examples.
+There are 21 primitives for the layers and 5 rules. Click a name for its settings and examples.
 
 **Shapes**
 
@@ -983,6 +985,46 @@ rules:
   presence: binary_sensor.living_room_occupancy
 ```
 
+#### Activate profile
+
+![Activate profile](images/activate_profile.svg)
+
+`activate_profile` · type 26, slot 4
+
+Shows its profile when a binary sensor turns on, whatever profile is shown at that moment.
+
+Seconds: then the previous profile comes back. 0 = the profile stays. -1 (`while_on: true` in the script) = the previous profile comes back when the sensor turns off.
+
+- The rule starts when the sensor goes from off to on. If it turns on again before the end, the time restarts.
+- If two rules are in progress, the last one started is shown. When it ends, the other one comes back, if it is still in progress.
+- If you choose a profile yourself, or an automation does, it stays, and the rules in progress are cancelled. They start again the next time their sensor turns on.
+- A sensor that is already on when the board restarts does not start the rule. An unavailable sensor changes nothing.
+- The other rules of the profile still count: if its light rule is not met, the rings stay dark.
+- Saving the profiles while a rule is in progress keeps the previous one as the profile to show after a restart.
+
+The rule needs firmware 3.3 and card 2.3, and a sensor whose states are on and off.
+
+Example: **Show the profile for 30 seconds when someone rings**
+
+```yaml
+rules:
+  activate: {entity: binary_sensor.doorbell_ringing, seconds: 30}
+```
+
+Example: **Show the profile as long as the TV is on**
+
+```yaml
+rules:
+  activate: {entity: binary_sensor.tv_on, while_on: true}
+```
+
+Example: **In the evening, switch to this profile and stay there**
+
+```yaml
+rules:
+  activate: {entity: binary_sensor.evening, seconds: 0}
+```
+
 ## Combined profiles
 
 Complete profiles made of several primitives. Each one is ready to run as an action of Home Assistant. `profile` is the slot to use, from 0 to 9: **what it holds is replaced**. Add `save: true` to keep the profile after a restart of the board. In the pictures the outer circle is the Inner Aura, and time runs faster than in real life.
@@ -992,7 +1034,7 @@ Complete profiles made of several primitives. Each one is ready to run as an act
 | [Evening clock](#evening-clock) | [Energy now](#energy-now) | [Energy prices](#energy-prices) |
 | [Pomodoro timer](#pomodoro-timer) | [Who is home](#who-is-home) | [Pasta timer](#pasta-timer) |
 | [Wind](#wind) | [House and outside temperature](#house-and-outside-temperature) | [Camera intrusion alarm](#camera-intrusion-alarm) |
-| [Air quality](#air-quality) | [Oven and washing machine](#oven-and-washing-machine) |  |
+| [Air quality](#air-quality) | [Oven and washing machine](#oven-and-washing-machine) | [Doorbell](#doorbell) |
 
 ### Evening clock
 
@@ -1241,9 +1283,10 @@ data:
     - {type: wave, params: [1, 60, 0.1, 1]}
   rules:
     buzzer: {sound: alarm, entity: input_boolean.pasta_ready}
+    activate: {entity: binary_sensor.pasta_in_progress, while_on: true}
 ```
 
-For another shape, change the seconds, the number of marks and the minutes of the automation. For the last minute in red, set the first limit just above 100 divided by the minutes.
+Turn on `input_boolean.pasta_timer`: the profile appears by itself, and the previous one comes back after the signal. For another shape, change the seconds, the number of marks and the minutes of the automation. For the last minute in red, set the first limit just above 100 divided by the minutes.
 
 <details>
 <summary>Helpers, sensors and automations for Home Assistant</summary>
@@ -1255,6 +1298,14 @@ input_boolean:
   pasta_ready:
     name: Pasta ready
 
+template:
+  - binary_sensor:
+      # On from the start of the timer to the end of the signal
+      - name: Pasta in progress
+        state: >
+          {{ is_state('input_boolean.pasta_timer', 'on')
+             or is_state('input_boolean.pasta_ready', 'on') }}
+
 automation:
   - alias: Pasta - ready
     id: pasta_ready
@@ -1265,12 +1316,13 @@ automation:
         for:
           minutes: 9
     actions:
-      - action: input_boolean.turn_off
-        target:
-          entity_id: input_boolean.pasta_timer
+      # First the signal, then the timer: the profile must not go away in between
       - action: input_boolean.turn_on
         target:
           entity_id: input_boolean.pasta_ready
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.pasta_timer
       - delay:
           minutes: 1
       - action: input_boolean.turn_off
@@ -1407,9 +1459,10 @@ data:
     - {type: wave, params: [1, 60, 0.2, 1]}
   rules:
     buzzer: {sound: alarm, entity: binary_sensor.intrusion}
+    activate: {entity: binary_sensor.intrusion, seconds: 30}
 ```
 
-Set the four arcs as your cameras are placed around the house. They show a person also when the alarm is off. The rings are a visual sign, not a security system.
+If another profile is shown, this one takes its place for the 30 seconds. Set the four arcs as your cameras are placed around the house. They show a person also when the alarm is off. The rings are a visual sign, not a security system.
 
 <details>
 <summary>Helpers, sensors and automations for Home Assistant</summary>
@@ -1481,35 +1534,68 @@ data:
     buzzer: {sound: success, entity: binary_sensor.oven_finished}
 ```
 
-### Show a profile only when it is needed
+### Doorbell
 
-An automation can switch profile. This one shows the pasta timer while it runs, then goes back to the clock:
+![Doorbell](images/profile-doorbell.svg)
+
+When someone rings, two blue arcs turn and the buzzer sounds. After 30 seconds the previous profile comes back.
 
 ```yaml
-automation:
-  - alias: The Circle - show the pasta timer
-    id: the_circle_show_pasta
-    triggers:
-      - trigger: state
-        entity_id: input_boolean.pasta_timer
-        to: "on"
-    actions:
-      - action: esphome.the_circle_set_profile
-        data:
-          profile_index: 5
-      # Until the signal ends, or 11 minutes if the timer is cancelled
-      - wait_for_trigger:
-          - trigger: state
-            entity_id: input_boolean.pasta_ready
-            to: "off"
-        timeout:
-          minutes: 11
-      - action: esphome.the_circle_set_profile
-        data:
-          profile_index: 0
+action: script.the_circle_load_profile
+data:
+  profile: 9
+  name: Doorbell
+  inner:
+    # One arc…
+    - {type: arc, params: [0, 60], color: [0, 120, 255]}
+    # …and its copy opposite
+    - {type: repeat, params: [2, 0]}
+    # Turns both
+    - {type: rotate, params: [0, 20]}
+  outer:
+    - {type: pulse, params: [60, 0.1, 1], color: [255, 255, 255]}
+  rules:
+    buzzer: {sound: chime, entity: binary_sensor.doorbell_ringing}
+    activate: {entity: binary_sensor.doorbell_ringing, seconds: 30}
 ```
 
-`profile_index` goes from 0 to 9: "Profile 1" is 0.
+The rule needs a binary sensor. If your doorbell is an event entity, this one turns on for five seconds at every ring. The rings show the profile for 30 seconds in any case.
+
+<details>
+<summary>Helpers, sensors and automations for Home Assistant</summary>
+
+```yaml
+template:
+  - triggers:
+      - trigger: state
+        entity_id: event.doorbell
+        not_from:
+          - unavailable
+          - unknown
+        not_to:
+          - unavailable
+          - unknown
+    binary_sensor:
+      - name: Doorbell ringing
+        state: "{{ true }}"
+        auto_off:
+          seconds: 5
+```
+
+</details>
+
+### Show a profile only when it is needed
+
+The rule [Activate profile](#activate-profile) does it without automations, as in the pasta timer, the cameras and the doorbell. Load these profiles with `show: false` to leave the present one on the rings.
+
+For a condition that is not a binary sensor, make a [template binary sensor](https://www.home-assistant.io/integrations/template/). This one is on in the evening:
+
+```yaml
+template:
+  - binary_sensor:
+      - name: Evening
+        state: "{{ now().hour >= 20 }}"
+```
 
 ## Actions
 
@@ -1573,7 +1659,7 @@ api:
               root["data"] = id(circle).export_profile(profile);
 ```
 
-- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"types":25,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
+- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"types":26,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
 - `esphome.the_circle_get_profile` → `{"p":0,"n":"Clock","s":[{"i":0,"l":[{"i":0,"t":1,...}]}],"cl":[...]}` (`cl` = control layers)
 
 A strip that is not fitted reports 0 LEDs. `types` is the highest primitive type of this firmware (since v3.1).
@@ -1607,9 +1693,9 @@ sensor:
       name: "Loop Time"
 ```
 
-### Upgrading from 3.0 or 3.1
+### Upgrading from 3.0, 3.1 or 3.2
 
-Rebuild with 3.2; profiles do not change. Types 18–21 need card 2.1 and types 22–25 need card 2.2. If you go back to an earlier version, layers with types it does not know are not loaded.
+Rebuild with 3.3; profiles do not change. Types 18–21 need card 2.1 and types 22–25 need card 2.2. The activation rule (26) needs card 2.3. If you go back to an earlier version, layers with types it does not know are not loaded.
 
 ### Upgrading from 2.x
 
@@ -1637,6 +1723,7 @@ Set `layers_per_strip: 10` and compile again. The card needs version 2.0 to show
 | A layer does not show | A later layer on the same ring may cover it |
 | A When layer controls the wrong layers | It counts empty positions too |
 | The profile is gone after a restart | It was not saved |
+| The profile changes by itself | An activation rule of another profile has started. The log says which one |
 
 ### Touch pads that fire on their own
 
