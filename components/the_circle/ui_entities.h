@@ -72,8 +72,12 @@ static const char *const PRIM_TYPE_NAMES[] = {
     "Mask",       // 19
     "Rotate",     // 20
     "Ticks",      // 21
+    "Repeat",     // 22
+    "Wave",       // 23
+    "Countdown",  // 24
+    "Series",     // 25
 };
-static const int NUM_PRIM_TYPE_NAMES = 22;
+static const int NUM_PRIM_TYPE_NAMES = 26;
 
 // ── Strip names for the select dropdown ──────────────────────────────────
 static const char *const STRIP_NAMES[] = {

@@ -91,7 +91,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   // an action response instead of a text sensor state.
   // Ref: https://esphome.io/components/api/ (api.respond)
 
-  /// {"active":0,"count":10,"layers":10,"types":21,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}
+  /// {"active":0,"count":10,"layers":10,"types":25,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}
   std::string export_profiles_list() { return this->serialize_profiles_list_(); }
 
   /// Full configuration of one profile; empty string if the index is invalid.
@@ -629,9 +629,9 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
         (uint8_t) std::min<int32_t>(255, std::max<int32_t>(0, intensity));
 
     warn_corrected_params(*prim, profile, strip, layer);
-    if (prim_type == PRIM_WHEN && entity_id.empty()) {
-      ESP_LOGW("the_circle", "P%d S%d L%d: When needs an entity, its layers stay hidden",
-               (int) profile, (int) strip, (int) layer);
+    if (entity_id.empty() && needs_entity(*prim)) {
+      ESP_LOGW("the_circle", "P%d S%d L%d: type %d needs an entity",
+               (int) profile, (int) strip, (int) layer, (int) type);
     }
 
     // Install into profile (transfers ownership, deletes old primitive)

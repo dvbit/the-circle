@@ -45,11 +45,12 @@ external_components:
 | <img src="images/rainbow.svg" width="120" alt="Arcobaleno"><br>**Arcobaleno**<br>Tutti i colori che girano sull'anello. | <img src="images/strobe.svg" width="120" alt="Lampeggio"><br>**Lampeggio**<br>Tutto l'anello lampeggia. Ideale per gli allarmi. | <img src="images/sparkle.svg" width="120" alt="Scintille"><br>**Scintille**<br>Punti casuali che si accendono e si spengono. | <img src="images/comet.svg" width="120" alt="Cometa"><br>**Cometa**<br>Un punto che gira con una coda che sfuma. |
 | <img src="images/threshold.svg" width="120" alt="Soglie"><br>**Soglie**<br>Il colore dipende dal valore di un'entità: basso, medio o alto. | <img src="images/buzzer.svg" width="120" alt="Cicalino"><br>**Cicalino**<br>Suona quando un'entità si accende. | <img src="images/lux_gate.svg" width="120" alt="Regola luce"><br>**Regola luce**<br>Mostra il profilo solo se la stanza è abbastanza buia. | <img src="images/mmwave_gate.svg" width="120" alt="Regola radar"><br>**Regola radar**<br>Mostra il profilo solo se c'è qualcuno vicino. |
 | <img src="images/ha_presence_gate.svg" width="120" alt="Regola presenza"><br>**Regola presenza**<br>Mostra il profilo solo se un'entità di Home Assistant segnala una presenza. | <img src="images/when.svg" width="120" alt="Quando"><br>**Quando**<br>Mostra i livelli successivi solo se una condizione è vera, o per alcuni secondi. Ideale per un campanello sopra l'orologio. | <img src="images/mask.svg" width="120" alt="Maschera"><br>**Maschera**<br>Lascia un arco dei livelli sotto e spegne il resto. Un'entità può dare la lunghezza. | <img src="images/rotate.svg" width="120" alt="Ruota"><br>**Ruota**<br>Ruota tutti i livelli sotto, di un angolo fisso o di continuo. |
-| <img src="images/ticks.svg" width="120" alt="Tacche"><br>**Tacche**<br>Tacche a distanza uguale, come un quadrante. Se il secondo colore è nero, le tacche grandi usano il primo. |  |  |  |
+| <img src="images/ticks.svg" width="120" alt="Tacche"><br>**Tacche**<br>Tacche a distanza uguale, come un quadrante. Se il secondo colore è nero, le tacche grandi usano il primo. | <img src="images/repeat.svg" width="120" alt="Ripeti"><br>**Ripeti**<br>Ripete i livelli sotto lungo l'anello. Una cometa diventa tre. | <img src="images/wave.svg" width="120" alt="Onda"><br>**Onda**<br>Fa respirare o lampeggiare tutti i livelli sotto, o ne lega la luminosità a un'entità. | <img src="images/countdown.svg" width="120" alt="Conto alla rovescia"><br>**Conto alla rovescia**<br>Un anello che si svuota in un tempo dato. L'entità lo avvia quando si accende e lo annulla quando si spegne. |
+| <img src="images/series.svg" width="120" alt="Serie"><br>**Serie**<br>Settori colorati da un elenco di numeri in un'entità, come i prezzi dell'energia della giornata. |  |  |  |
 
-## Primitive di composizione (18–21)
+## Primitive di composizione (18–25)
 
-Dalla v3.1. Si mettono nei layer visivi e agiscono sugli altri layer della stessa strip: When sui successivi, Mask e Rotate su ciò che i layer sotto hanno disegnato. I layer sopra Mask e Rotate non cambiano.
+I tipi 18–21 dalla v3.1, 22–25 dalla v3.2. Si mettono nei layer visivi. When agisce sui layer successivi della stessa strip; Mask, Rotate, Repeat e Wave su ciò che i layer sotto hanno disegnato, senza cambiare quelli sopra. Ticks, Countdown e Series disegnano qualcosa di proprio.
 
 | # | Tipo | `param0` | `param1` | `param2` | `param3` | Entità |
 |---|------|----------|----------|----------|----------|--------|
@@ -57,11 +58,18 @@ Dalla v3.1. Si mettono nei layer visivi e agiscono sugli altri layer della stess
 | 19 | mask | angolo iniziale 0–360 | angolo finale 0–360 | 0 tiene l'arco, 1 lo spegne | — | facoltativa: lunghezza dell'arco |
 | 20 | rotate | angolo fisso da -360 a 360 | giri al minuto da -60 a 60, negativo = antiorario | — | — | facoltativa: aggiunge da 0 a 360° |
 | 21 | ticks | tacche 1–60 | una tacca grande ogni 0–60, 0 = nessuna | LED in più per lato, tacche normali 0–10 | LED in più per lato, tacche grandi 0–10 | — |
+| 22 | repeat | copie 2–12 | 0 tutto il disegno, 1 primo spicchio, 2 primo spicchio a specchio | — | — | — |
+| 23 | wave | 0 respira, 1 lampeggia, 2 segue l'entità | cicli al minuto 1–300 | luminosità minima 0–1 | luminosità massima 0–1 | obbligatoria per il modo 2 |
+| 24 | countdown | secondi 1–86400 | angolo iniziale 0–360 | il buio cresce in senso 0 orario, 1 antiorario | — | obbligatoria: acceso avvia, spento annulla |
+| 25 | series | settori: 0 = quanti i valori, oppure 2–48 | angolo iniziale 0–360 | — | — | obbligatoria: numeri separati da virgole |
 
 - I parametri fuori dai limiti sono portati al valore valido più vicino, con un avviso nel log.
 - Un'entità `unavailable` o `unknown` non fa mai scattare nulla e non disegna nulla.
 - When a tempo: i layer restano visibili per tutto il tempo anche se l'entità torna indietro, e un nuovo evento fa ripartire il tempo. "Ogni cambiamento" serve per i campanelli e dura 10 secondi se non indichi un tempo. Il primo valore dopo un riavvio non fa mai partire un avviso a tempo.
 - Ticks: il colore 0 è delle tacche normali, il colore 1 di quelle grandi. Se il colore 1 è nero, si usa il colore 0.
+- Repeat: nel modo 0, dove le copie si incontrano vince l'originale. Gli spicchi partono da ore 12.
+- Countdown: il tempo lo misura la scheda e continua se cambi profilo o se l'entità diventa non disponibile; un riavvio lo annulla. Con `set_threshold` il colore segue la percentuale rimasta. Con un timer di Home Assistant lo stato `active` vale acceso e ogni altro spento, ma la durata resta `param0`.
+- Series: limiti e colori si danno con `set_threshold`. Un valore mancante o illeggibile lascia il settore come disegnato sotto. Home Assistant limita uno stato a 255 caratteri: con 24 prezzi usa al massimo 3 decimali.
 - Home Assistant invia lo stato di un'entità **mai usata prima** solo alla connessione successiva. Se un layer non reagisce a una nuova entità, ricarica una volta l'integrazione ESPHome del dispositivo.
 
 ### Campanello sopra l'orologio
@@ -224,6 +232,154 @@ I punti di ore e minuti sono ruotati di 180°: la luce sta dalla parte opposta d
     intensity: 255
 ```
 
+### Tre comete che si inseguono
+
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 8
+    strip: 0
+    layer: 0
+    type: 12
+    color_r: 0
+    color_g: 255
+    color_b: 200
+    param0: 10         # giri al minuto
+    param1: 20         # coda in LED
+    param2: 0          # orario
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 8
+    strip: 0
+    layer: 1
+    type: 22
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 3          # copie
+    param1: 0          # tutto il disegno
+    param2: 0
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+### Timer da cucina di 10 minuti
+
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 5
+    strip: 0
+    layer: 0
+    type: 21
+    color_r: 60
+    color_g: 60
+    color_b: 80
+    param0: 12         # tacche
+    param1: 3          # una grande ogni 3
+    param2: 0          # dimensione normale
+    param3: 1          # dimensione grande
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 5
+    strip: 0
+    layer: 1
+    type: 24
+    color_r: 0
+    color_g: 90
+    color_b: 255
+    param0: 600        # 10 minuti
+    param1: 0          # da ore 12
+    param2: 0          # orario
+    param3: 0
+    entity_id: input_boolean.timer_cucina
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+### Prezzi dell'energia della giornata
+
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 1
+    strip: 1
+    layer: 0
+    type: 25
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 24         # 24 ore
+    param1: 0          # da ore 12
+    param2: 0
+    param3: 0
+    entity_id: sensor.prezzi_energia_oggi
+    value_min: 0
+    value_max: 100
+    intensity: 255
+- action: esphome.the_circle_set_threshold
+  data:
+    profile: 1
+    strip: 1
+    layer: 0
+    enabled: 1
+    threshold1: 0.15     # verde sotto
+    threshold2: 0.25     # giallo sotto, rosso sopra
+    r0: 0
+    g0: 255
+    b0: 0
+    r1: 255
+    g1: 255
+    b1: 0
+    r2: 255
+    g2: 0
+    b2: 0
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 1
+    strip: 1
+    layer: 1
+    type: 1
+    color_r: 255
+    color_g: 255
+    color_b: 255
+    param0: 0          # dall'entità
+    param1: 1          # LED per lato
+    param2: 0
+    param3: 0
+    entity_id: sensor.ora_del_giorno
+    value_min: 0
+    value_max: 24
+    intensity: 255
+```
+
+L'elenco può venire da un sensore template. Questo suppone che il tuo sensore dei prezzi abbia i 24 valori in un attributo chiamato `prices`:
+
+```yaml
+template:
+  - sensor:
+      - name: Prezzi energia oggi
+        state: >
+          {{ state_attr('sensor.miei_prezzi', 'prices') | map('round', 3) | join(',') }}
+        availability: >
+          {{ state_attr('sensor.miei_prezzi', 'prices') is not none }}
+      - name: Ora del giorno
+        state: "{{ now().hour + now().minute / 60 }}"
+```
+
 ## Esempi d'Uso
 
 ### Orologio con 3 lancette
@@ -341,9 +497,9 @@ Dalla v3.1 un profilo omette ciò che ha il valore predefinito, quindi il testo 
 
 Per tenere d'occhio la scheda, `the-circle.yaml` aggiunge due sensori con il [componente debug](https://esphome.io/components/debug/): memoria libera (`Free Memory`) e durata del ciclo (`Loop Time`).
 
-### Aggiornare dalla 3.0
+### Aggiornare dalla 3.0 o dalla 3.1
 
-Ricompila con la 3.1; i profili non cambiano. Per i nuovi tipi serve la card 2.1. Se torni alla 3.0, i layer con i tipi 18–21 non vengono caricati.
+Ricompila con la 3.2; i profili non cambiano. Per i tipi 18–21 serve la card 2.1, per i tipi 22–25 la card 2.2. Se torni a una versione precedente, i layer con tipi che non conosce non vengono caricati.
 
 ### Aggiornare dalla 2.x
 

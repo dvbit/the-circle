@@ -20,7 +20,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
+#include <vector>
 
 namespace esphome {
 namespace the_circle {
@@ -54,6 +56,10 @@ enum PrimitiveType : uint8_t {
   PRIM_MASK,            // 19 – keeps or turns off an arc of what is below
   PRIM_ROTATE,          // 20 – turns everything below
   PRIM_TICKS,           // 21 – evenly spaced marks
+  PRIM_REPEAT,          // 22 – repeats what is below around the ring
+  PRIM_WAVE,            // 23 – changes the brightness of what is below
+  PRIM_COUNTDOWN,       // 24 – a ring that empties over a set time
+  PRIM_SERIES,          // 25 – sectors colored from a list of numbers
   PRIM_MAX
 };
 
@@ -173,7 +179,16 @@ struct Primitive {
       else
         c = threshold.colors[2];
     }
-    // Apply intensity scaling
+    return dim(c);
+  }
+
+  /// Color of the zone of a value, for the types that do not compare ha_value itself.
+  Color zone_color(float v) const {
+    return dim(threshold.colors[v < threshold.threshold1 ? 0 : v < threshold.threshold2 ? 1 : 2]);
+  }
+
+  /// A color scaled by the intensity.
+  Color dim(const Color &c) const {
     return Color(
         (uint8_t)((uint16_t)c.r * intensity / 255),
         (uint8_t)((uint16_t)c.g * intensity / 255),
@@ -956,9 +971,7 @@ struct TicksPrimitive : Primitive {
     // Larger marks last, so that a normal one never covers them
     for (int large = 0; large <= 1; large++) {
       const Color &c = large && has_second ? second : colors[0];
-      const Color dimmed((uint8_t) ((uint16_t) c.r * intensity / 255),
-                         (uint8_t) ((uint16_t) c.g * intensity / 255),
-                         (uint8_t) ((uint16_t) c.b * intensity / 255));
+      const Color dimmed = dim(c);
       const int spread = std::min((int) params[large ? 3 : 2], num_leds / 2);
       for (int m = 0; m < marks; m++) {
         if ((every > 0 && m % every == 0) != (large == 1)) continue;
@@ -968,6 +981,226 @@ struct TicksPrimitive : Primitive {
       }
     }
   }
+};
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Composition primitives (v3.2): repeat, wave, countdown, series
+// Ref: docs/SPEC.md – "Release 3.2"
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * REPEAT – Repeats what is below around the ring.
+ *
+ * params[0] = copies (2–12)
+ * params[1] = 0 turned copies of the whole ring (where they meet, the original
+ *             wins, then the first copy, and so on)
+ *             1 the first slice, from 12 o'clock, again and again
+ *             2 the same, with every second slice mirrored
+ */
+struct RepeatPrimitive : Primitive {
+  enum Mode { WHOLE = 0, SLICE, MIRRORED };
+
+  RepeatPrimitive() {
+    type = PRIM_REPEAT;
+    params[0] = 2;
+  }
+
+  void render(Color *buffer, int num_leds, uint32_t now_ms) override {
+    const int copies = std::max(1, (int) params[0]);
+    const int mode = (int) params[1];
+
+    if (mode == WHOLE) {
+      // Shared by all Repeat layers, so memory is taken only once
+      static std::vector<Color> below;
+      below.assign(buffer, buffer + num_leds);
+      for (int i = 0; i < num_leds; i++) {
+        for (int k = 0; k < copies; k++) {
+          const Color &c = below[(i - k * num_leds / copies + num_leds) % num_leds];
+          if (c.r == 0 && c.g == 0 && c.b == 0) continue;
+          buffer[i] = c;
+          break;
+        }
+      }
+      return;
+    }
+
+    // The first slice stays as it is: the others are read from it
+    const int first_length = std::max(1, num_leds / copies);
+    for (int k = 1; k < copies; k++) {
+      const int start = k * num_leds / copies;
+      const int length = (k + 1) * num_leds / copies - start;
+      for (int i = 0; i < length; i++) {
+        const int from = mode == MIRRORED && k % 2 == 1 ? length - 1 - i : i;
+        buffer[start + i] = buffer[std::min(from, first_length - 1)];
+      }
+    }
+  }
+};
+
+/**
+ * WAVE – Changes the brightness of everything below it.
+ *
+ * params[0] = 0 breathe, 1 blink, 2 follow the entity
+ * params[1] = cycles per minute (1–300)
+ * params[2] = minimum brightness, params[3] = maximum brightness (0–1)
+ * The entity is used only by mode 2, from the minimum at value_map_min to the
+ * maximum at value_map_max.
+ */
+struct WavePrimitive : Primitive {
+  enum Mode { BREATHE = 0, BLINK, FOLLOW };
+
+  WavePrimitive() {
+    type = PRIM_WAVE;
+    params[1] = 30;
+    params[2] = 0.1f;
+    params[3] = 1;
+  }
+
+  void render(Color *buffer, int num_leds, uint32_t now_ms) override {
+    float wave;  // 0 = minimum, 1 = maximum
+    if ((int) params[0] == FOLLOW) {
+      wave = ha_bound ? valid_mapped_value() : 0.0f;
+    } else {
+      // double: a float would move in jerks after some hours of uptime
+      const double period_ms = 60000.0 / fmaxf(1.0f, params[1]);
+      const float phase = (float) (fmod((double) now_ms, period_ms) / period_ms);
+      wave = (int) params[0] == BLINK ? (phase < 0.5f ? 1.0f : 0.0f)
+                                      : 0.5f + 0.5f * sinf(phase * 2.0f * (float) M_PI);
+    }
+    const float level = params[2] + (params[3] - params[2]) * wave;
+    for (int i = 0; i < num_leds; i++) {
+      buffer[i] = Color((uint8_t) (buffer[i].r * level), (uint8_t) (buffer[i].g * level),
+                        (uint8_t) (buffer[i].b * level));
+    }
+  }
+};
+
+/**
+ * COUNTDOWN – A ring that empties over a set time, measured by the board.
+ *
+ * params[0] = seconds (1–86400)
+ * params[1] = start angle (0–360)
+ * params[2] = 0 clockwise, 1 anticlockwise: where the dark part grows from the start
+ *
+ * The entity is required: on starts the time, off cancels it. The state
+ * "active" of a Home Assistant timer counts as on.
+ * colors[0] = ring; with thresholds, the color follows the percentage left.
+ */
+struct CountdownPrimitive : Primitive {
+  CountdownPrimitive() {
+    type = PRIM_COUNTDOWN;
+    params[0] = 60;
+  }
+
+  void on_state(const std::string &state, float value, bool valid, uint32_t now_ms) override {
+    // The board measures the time: it goes on while the entity is unavailable
+    if (!valid) {
+      ha_valid = false;
+      return;
+    }
+    Primitive::on_state(state, value, valid, now_ms);
+    const bool on = value >= 0.5f || state == "active";
+    // The first value never starts it: a restart of the board cancels the countdown
+    if (seen_ && on && !was_on_) {
+      started_ms_ = now_ms;
+      running_ = true;
+      ESP_LOGD("the_circle", "Countdown: %s, %.0f s", ha_entity_id.c_str(), params[0]);
+    } else if (!on && running_) {
+      running_ = false;
+      ESP_LOGD("the_circle", "Countdown: %s cancelled", ha_entity_id.c_str());
+    }
+    seen_ = true;
+    was_on_ = on;
+  }
+
+  void render(Color *buffer, int num_leds, uint32_t now_ms) override {
+    if (!running_) return;
+    const float left = 1.0f - (now_ms - started_ms_) / (params[0] * 1000.0f);
+    if (left <= 0.0f) {
+      running_ = false;
+      ESP_LOGD("the_circle", "Countdown: %s, time over", ha_entity_id.c_str());
+      return;
+    }
+
+    const Color c = threshold.enabled ? zone_color(left * 100.0f) : dim(colors[0]);
+    const int start = angle_to_led(params[1], num_leds);
+    const int lit = std::min(num_leds, (int) ceilf(left * num_leds));
+    const bool anticlockwise = (int) params[2] == 1;
+    // Clockwise, the LEDs left are the last ones before the start
+    for (int i = 0; i < lit; i++) {
+      const int step = anticlockwise ? i : num_leds - 1 - i;
+      buffer[(start + step) % num_leds] = c;
+    }
+  }
+
+ private:
+  bool seen_{false};     // a valid value has arrived
+  bool was_on_{false};   // the last valid value was on
+  bool running_{false};
+  uint32_t started_ms_{0};
+};
+
+/**
+ * SERIES – Colors equal sectors from a list of numbers in one entity, such as
+ *          "0.12,0.15,0.31". Square brackets around the list are accepted.
+ *
+ * params[0] = sectors: 0 = as many as the values, or 2–48
+ * params[1] = start angle (0–360)
+ *
+ * threshold = two limits and three colors, always used.
+ * A missing or unreadable value leaves its sector as drawn below.
+ */
+struct SeriesPrimitive : Primitive {
+  static constexpr size_t MAX_VALUES = 48;
+
+  SeriesPrimitive() {
+    type = PRIM_SERIES;
+    threshold.enabled = true;
+  }
+
+  void on_state(const std::string &state, float value, bool valid, uint32_t now_ms) override {
+    Primitive::on_state(state, value, valid, now_ms);
+    values_.clear();
+    if (!valid) return;
+
+    int unreadable = 0;
+    size_t from = 0;
+    while (from <= state.size() && values_.size() < MAX_VALUES) {
+      const size_t to = std::min(state.find(',', from), state.size());
+      const std::string item = trim_(state.substr(from, to - from));
+      char *end = nullptr;
+      float number = strtof(item.c_str(), &end);
+      if (item.empty() || *end != '\0' || !std::isfinite(number)) {
+        number = NAN;
+        if (!item.empty()) unreadable++;
+      }
+      values_.push_back(number);
+      from = to + 1;
+    }
+    if (unreadable > 0)
+      ESP_LOGW("the_circle", "Series: %d unreadable values in %s", unreadable, ha_entity_id.c_str());
+  }
+
+  void render(Color *buffer, int num_leds, uint32_t now_ms) override {
+    const int count = (int) values_.size();
+    const int sectors = params[0] > 0 ? (int) params[0] : count;
+    const int start = angle_to_led(params[1], num_leds);
+    for (int s = 0; s < std::min(sectors, count); s++) {
+      if (std::isnan(values_[s])) continue;
+      const Color c = zone_color(values_[s]);
+      for (int i = s * num_leds / sectors; i < (s + 1) * num_leds / sectors; i++)
+        buffer[(start + i) % num_leds] = c;
+    }
+  }
+
+ private:
+  static std::string trim_(const std::string &s) {
+    const size_t first = s.find_first_not_of(" []");
+    if (first == std::string::npos) return "";
+    return s.substr(first, s.find_last_not_of(" []") - first + 1);
+  }
+
+  std::vector<float> values_;  // NAN = missing or unreadable
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1149,6 +1382,10 @@ inline Primitive *create_primitive(PrimitiveType type) {
     case PRIM_MASK:             return new MaskPrimitive();
     case PRIM_ROTATE:           return new RotatePrimitive();
     case PRIM_TICKS:            return new TicksPrimitive();
+    case PRIM_REPEAT:           return new RepeatPrimitive();
+    case PRIM_WAVE:             return new WavePrimitive();
+    case PRIM_COUNTDOWN:        return new CountdownPrimitive();
+    case PRIM_SERIES:           return new SeriesPrimitive();
     default:             return nullptr;
   }
 }
@@ -1159,6 +1396,12 @@ struct ParamRange {
   float min, max;
   bool whole;  // whole numbers only
 };
+
+/// Whether a primitive does nothing useful without an entity.
+inline bool needs_entity(const Primitive &prim) {
+  return prim.type == PRIM_WHEN || prim.type == PRIM_COUNTDOWN || prim.type == PRIM_SERIES ||
+         (prim.type == PRIM_WAVE && (int) prim.params[0] == WavePrimitive::FOLLOW);
+}
 
 /**
  * Bring the parameters of a composition primitive to the nearest valid value.
@@ -1177,8 +1420,16 @@ inline uint8_t limit_params(Primitive &prim) {
       {{-360, 360, false}, {-60, 60, false}, {0, 0, true}, {0, 0, true}},
       // Ticks: marks, larger mark every, size of normal and larger marks
       {{1, 60, true}, {0, 60, true}, {0, 10, true}, {0, 10, true}},
+      // Repeat: copies, mode
+      {{2, 12, true}, {0, 2, true}, {0, 0, true}, {0, 0, true}},
+      // Wave: mode, cycles per minute, minimum and maximum brightness
+      {{0, 2, true}, {1, 300, false}, {0, 1, false}, {0, 1, false}},
+      // Countdown: seconds (at most a day), start, direction
+      {{1, 86400, false}, {0, 360, false}, {0, 1, true}, {0, 0, true}},
+      // Series: sectors, start
+      {{0, 48, true}, {0, 360, false}, {0, 0, true}, {0, 0, true}},
   };
-  if (prim.type < PRIM_WHEN || prim.type > PRIM_TICKS) return 0;
+  if (prim.type < PRIM_WHEN || prim.type > PRIM_SERIES) return 0;
 
   uint8_t corrected = 0;
   for (int i = 0; i < 4; i++) {
@@ -1187,6 +1438,7 @@ inline uint8_t limit_params(Primitive &prim) {
     if (!std::isfinite(v)) v = 0.0f;
     if (range.whole) v = roundf(v);
     v = fmaxf(range.min, fminf(range.max, v));
+    if (prim.type == PRIM_SERIES && i == 0 && v == 1.0f) v = 2.0f;  // 0 or 2–48
     if (v != prim.params[i]) {
       prim.params[i] = v;
       corrected |= 1 << i;

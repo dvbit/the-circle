@@ -7,7 +7,7 @@
  *   2. For each layer (0 → N-1), call primitive->render()
  *   3. Each primitive writes only the LEDs it uses
  *   4. Later layers overwrite earlier ones on same LED
- *      (mask and rotate change what the layers below have drawn; an inactive
+ *      (mask, rotate, repeat and wave change what the layers below have drawn; an inactive
  *      when skips the next layers)
  *   5. Copy final buffer to the AddressableLight
  *

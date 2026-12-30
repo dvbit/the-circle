@@ -4,7 +4,7 @@
 
 <p align="center"><img src="images/the-circle.svg" width="260" alt="Two LED rings showing a rainbow, a comet and a clock hand"></p>
 
-<p align="center"><em>21 composable primitives · 10 named profiles · runtime HA binding · 4 control layers</em></p>
+<p align="center"><em>25 composable primitives · 10 named profiles · runtime HA binding · 4 control layers</em></p>
 
 ## Overview
 
@@ -735,9 +735,9 @@ String states are automatically mapped: `home`→1, `not_home`→0, `on`→1, `o
 
 ---
 
-## Composition Primitives (18–21)
+## Composition Primitives (18–25)
 
-Since v3.1. They go in the visual layers and work on the other layers of the same strip: When on the next ones, Mask and Rotate on what the layers below have drawn. Layers above Mask and Rotate are not affected.
+Types 18–21 since v3.1, 22–25 since v3.2. They go in the visual layers. When works on the next layers of the same strip; Mask, Rotate, Repeat and Wave work on what the layers below have drawn, and do not affect the layers above. Ticks, Countdown and Series draw something themselves.
 
 - Parameters outside the range are set to the nearest valid value, with a warning in the log.
 - An entity that is `unavailable` or `unknown` never triggers and draws nothing.
@@ -978,6 +978,242 @@ Draws evenly spaced marks, starting at 12 o'clock.
 
 ---
 
+### 22. Repeat (type: 22)
+
+<img src="images/repeat.svg" width="120" alt="repeat primitive"/>
+
+Repeats what is below around the ring. Since v3.2.
+
+| Param | Field | Description | Default |
+|-------|-------|-------------|---------|
+| Copies | `param0` | 2–12 | 2 |
+| Mode | `param1` | 0 whole drawing, 1 first slice, 2 first slice mirrored | 0 |
+
+Mode 0 overlays turned copies of the whole ring; where they meet, the original wins. Modes 1 and 2 use only the slice that starts at 12 o'clock.
+
+**Example: three comets that chase each other**
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 8
+    strip: 0
+    layer: 0
+    type: 12
+    color_r: 0
+    color_g: 255
+    color_b: 200
+    param0: 10         # turns per minute
+    param1: 20         # tail in LEDs
+    param2: 0          # clockwise
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 8
+    strip: 0
+    layer: 1
+    type: 22
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 3          # copies
+    param1: 0          # whole drawing
+    param2: 0
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+---
+
+### 23. Wave (type: 23)
+
+<img src="images/wave.svg" width="120" alt="wave primitive"/>
+
+Changes the brightness of everything below it. Since v3.2.
+
+| Param | Field | Description | Default |
+|-------|-------|-------------|---------|
+| Mode | `param0` | 0 breathe, 1 blink, 2 follow the entity | 0 |
+| Speed | `param1` | 1–300 cycles per minute, for modes 0 and 1 | 30 |
+| Minimum | `param2` | Lowest brightness, 0–1 | 0.1 |
+| Maximum | `param3` | Highest brightness, 0–1 | 1 |
+
+Mode 2 needs an entity: the brightness goes from the minimum at `value_min` to the maximum at `value_max`. While the entity is unavailable it stays at the minimum.
+
+**Example: the drawing of layers 0–3 gets dimmer with the light in the room**
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 1
+    strip: 0
+    layer: 4
+    type: 23
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 2          # follow the entity
+    param1: 30         # not used
+    param2: 0.1        # brightness in the dark
+    param3: 1          # brightness in full light
+    entity_id: sensor.room_illuminance
+    value_min: 0
+    value_max: 200
+    intensity: 255
+```
+
+---
+
+### 24. Countdown (type: 24)
+
+<img src="images/countdown.svg" width="120" alt="countdown primitive"/>
+
+A ring that empties over a set time, measured by the board. Since v3.2.
+
+| Param | Field | Description | Default |
+|-------|-------|-------------|---------|
+| Seconds | `param0` | 1–86400 | 60 |
+| Start angle | `param1` | 0–360 | 0 |
+| Direction | `param2` | The dark part grows 0 clockwise, 1 anticlockwise | 0 |
+
+The entity is required: turning on starts the countdown and turning off cancels it. With a Home Assistant timer, `active` counts as on and every other state as off, but the duration is still `param0`.
+
+- It keeps running if the profile is changed or the entity becomes unavailable. A restart of the board cancels it.
+- With `set_threshold`, the colour follows the percentage left (100 to 0).
+
+**Example: 10-minute kitchen timer**
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 5
+    strip: 0
+    layer: 0
+    type: 21
+    color_r: 60
+    color_g: 60
+    color_b: 80
+    param0: 12         # marks
+    param1: 3          # a larger one every 3
+    param2: 0          # normal size
+    param3: 1          # larger size
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 5
+    strip: 0
+    layer: 1
+    type: 24
+    color_r: 0
+    color_g: 90
+    color_b: 255
+    param0: 600        # 10 minutes
+    param1: 0          # from 12 o’clock
+    param2: 0          # clockwise
+    param3: 0
+    entity_id: input_boolean.kitchen_timer
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+---
+
+### 25. Series (type: 25)
+
+<img src="images/series.svg" width="120" alt="series primitive"/>
+
+Colours equal sectors from a list of numbers in one entity, such as `0.12,0.15,0.31`. Since v3.2.
+
+| Param | Field | Description | Default |
+|-------|-------|-------------|---------|
+| Sectors | `param0` | 0 = as many as the values, or 2–48 | 0 |
+| Start angle | `param1` | 0–360 | 0 |
+
+The entity is required. The limits and the three colours come from `set_threshold`, which is always on for this type.
+
+- Home Assistant limits a state to 255 characters: with 24 prices, use up to 3 decimals.
+- A missing or unreadable value leaves its sector as drawn below. Unreadable ones are logged as a warning.
+- Square brackets around the list are accepted.
+
+**Example: energy prices of the day, with a dot on the current hour**
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 1
+    strip: 1
+    layer: 0
+    type: 25
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 24         # 24 hours
+    param1: 0          # from 12 o’clock
+    param2: 0
+    param3: 0
+    entity_id: sensor.energy_prices_today
+    value_min: 0
+    value_max: 100
+    intensity: 255
+- action: esphome.the_circle_set_threshold
+  data:
+    profile: 1
+    strip: 1
+    layer: 0
+    enabled: 1
+    threshold1: 0.15     # green below
+    threshold2: 0.25     # yellow below, red above
+    r0: 0
+    g0: 255
+    b0: 0
+    r1: 255
+    g1: 255
+    b1: 0
+    r2: 255
+    g2: 0
+    b2: 0
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 1
+    strip: 1
+    layer: 1
+    type: 1
+    color_r: 255
+    color_g: 255
+    color_b: 255
+    param0: 0          # from the entity
+    param1: 1          # LEDs on each side
+    param2: 0
+    param3: 0
+    entity_id: sensor.hour_of_day
+    value_min: 0
+    value_max: 24
+    intensity: 255
+```
+
+The list can come from a template sensor. This one assumes that your price sensor has the 24 values in an attribute called `prices`:
+
+```yaml
+template:
+  - sensor:
+      - name: Energy prices today
+        state: >
+          {{ state_attr('sensor.my_prices', 'prices') | map('round', 3) | join(',') }}
+        availability: >
+          {{ state_attr('sensor.my_prices', 'prices') is not none }}
+      - name: Hour of day
+        state: "{{ now().hour + now().minute / 60 }}"
+```
+
+---
+
 ## HA Services
 
 ### Visual Layer Services
@@ -1087,7 +1323,7 @@ api:
               root["data"] = id(circle).export_profile(profile);
 ```
 
-- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"types":21,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
+- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"types":25,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
 - `esphome.the_circle_get_profile` → `{"p":0,"n":"Clock","s":[{"i":0,"l":[{"i":0,"t":1,...}]}],"cl":[...]}` (`cl` = control layers)
 
 A strip that is not fitted reports 0 LEDs. `types` is the highest primitive type of this firmware (since v3.1).
@@ -1121,9 +1357,9 @@ sensor:
       name: "Loop Time"
 ```
 
-### Upgrading from 3.0
+### Upgrading from 3.0 or 3.1
 
-Rebuild with 3.1; profiles do not change. The new types need card 2.1. If you go back to 3.0, layers with types 18–21 are not loaded.
+Rebuild with 3.2; profiles do not change. Types 18–21 need card 2.1 and types 22–25 need card 2.2. If you go back to an earlier version, layers with types it does not know are not loaded.
 
 ### Upgrading from 2.x
 
@@ -1151,7 +1387,7 @@ the-circle/
     ├── number.py                            # Number entity platform
     ├── text.py                              # Text entity platform
     ├── text_sensor.py                       # JSON export sensors
-    ├── primitive.h                          # 21 primitive types
+    ├── primitive.h                          # 25 primitive types
     ├── profile.h                            # Profile (10 visual + 4 control layers)
     ├── renderer.h                           # Painter's algorithm compositor
     ├── storage.h                            # Flash persistence (NVS)

@@ -104,7 +104,7 @@ Repeats what is below around the ring.
 | Parameter 0: copies | 2 to 12 | 2 |
 | Parameter 1: mode | 0 whole drawing, 1 first slice, 2 first slice mirrored | 0 |
 
-Mode 0 overlays turned copies of the whole ring, so a comet becomes several comets that are always visible. Modes 1 and 2 use only the slice that starts at 12 o’clock.
+Mode 0 overlays turned copies of the whole ring, and the original wins where they meet, so a comet becomes several comets that are always visible. Modes 1 and 2 use only the slice that starts at 12 o’clock.
 
 ### Wave (23)
 
@@ -126,8 +126,8 @@ Draws a ring that empties over a set time, measured by the board.
 | --- | --- | --- |
 | Parameter 0: seconds | 1 to 86400 | 60 |
 | Parameter 1: start angle | 0 to 360 | 0 |
-| Parameter 2: direction | 0 clockwise, 1 anticlockwise | 0 |
-| Entity | Required: on starts it, off cancels it | None |
+| Parameter 2: direction in which the dark part grows | 0 clockwise, 1 anticlockwise | 0 |
+| Entity | Required: on (or `active`, for a timer) starts it, off cancels it | None |
 | Thresholds | Optional, colour by percentage left | Off |
 
 It keeps running if the profile is changed. A restart of the board cancels it.

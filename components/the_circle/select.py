@@ -51,6 +51,7 @@ PRIMITIVE_TYPE_OPTIONS = [
     "Rainbow", "Strobe", "Sparkle", "Comet", "Threshold",
     "Buzzer", "Lux Gate", "mmWave Gate", "HA Presence Gate",
     "When", "Mask", "Rotate", "Ticks",
+    "Repeat", "Wave", "Countdown", "Series",
 ]
 
 CONFIG_SCHEMA = cv.Schema(
