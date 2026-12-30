@@ -16,6 +16,8 @@
 #pragma once
 
 #include "esphome/core/color.h"
+#include "esphome/core/log.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -47,6 +49,11 @@ enum PrimitiveType : uint8_t {
   PRIM_LUX_GATE,        // 15 – blocks profile if lux > threshold
   PRIM_MMWAVE_GATE,     // 16 – activates profile on mmwave presence
   PRIM_HA_PRESENCE_GATE, // 17 – activates profile on HA presence entity
+  // ── Composition primitives (visual, since v3.1) ────────────────────
+  PRIM_WHEN,            // 18 – shows the next layers only on a condition
+  PRIM_MASK,            // 19 – keeps or turns off an arc of what is below
+  PRIM_ROTATE,          // 20 – turns everything below
+  PRIM_TICKS,           // 21 – evenly spaced marks
   PRIM_MAX
 };
 
@@ -109,6 +116,7 @@ struct Primitive {
   float value_map_min{0.0f};    // HA value range min (maps to 0°/0%)
   float value_map_max{100.0f};  // HA value range max (maps to 360°/100%)
   bool ha_bound{false};         // true when entity_id is set
+  bool ha_valid{false};         // false until HA sends a value, and while it is unavailable/unknown
 
   // ── Threshold modifier ─────────────────────────────────────────────────
   ThresholdConfig threshold;
@@ -122,6 +130,24 @@ struct Primitive {
     if (value_map_max == value_map_min) return 0.0f;
     float v = (ha_value - value_map_min) / (value_map_max - value_map_min);
     return fmaxf(0.0f, fminf(1.0f, v));
+  }
+
+  /**
+   * Like mapped_value(), but 0 while the entity has no valid value.
+   * Ref: docs/SPEC.md – an unavailable entity never draws anything (types 18+)
+   */
+  float valid_mapped_value() const { return ha_valid ? mapped_value() : 0.0f; }
+
+  /**
+   * Receive a new state of the bound entity, also while the profile is not shown.
+   * @param state  State as sent by Home Assistant
+   * @param value  The same state as a number (-1 if not valid)
+   * @param valid  false for unavailable and unknown
+   */
+  virtual void on_state(const std::string &state, float value, bool valid, uint32_t now_ms) {
+    ha_value = value;
+    ha_state_str = state;
+    ha_valid = valid;
   }
 
   /**
@@ -755,6 +781,196 @@ struct ThresholdPrimitive : Primitive {
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
+// Composition primitives (v3.1): when, mask, rotate, ticks
+// Ref: docs/SPEC.md – "Release 3.1"
+// ═══════════════════════════════════════════════════════════════════════════
+
+/**
+ * WHEN – Shows the next layers only while a condition is true, or for a set
+ *        time after it becomes true. It draws nothing itself: the renderer
+ *        skips the layers it controls while is_active() is false.
+ *
+ * params[0] = layers controlled, counting empty ones (1–9)
+ * params[1] = condition: 0 on, 1 off, 2 above, 3 below, 4 any change
+ * params[2] = threshold for above and below
+ * params[3] = seconds; 0 = as long as the condition is true
+ *
+ * The entity is required. States arrive for every profile, so the time keeps
+ * running if the profile is changed meanwhile.
+ */
+struct WhenPrimitive : Primitive {
+  enum Condition { ON = 0, OFF, ABOVE, BELOW, ANY_CHANGE };
+  static constexpr float ANY_CHANGE_SECONDS = 10.0f;  // if no time is given
+
+  WhenPrimitive() {
+    type = PRIM_WHEN;
+    params[0] = 1;
+  }
+
+  int layers() const { return (int) params[0]; }
+
+  uint32_t duration_ms() const {
+    float seconds = params[3];
+    if (seconds <= 0.0f && (int) params[1] == ANY_CHANGE) seconds = ANY_CHANGE_SECONDS;
+    return (uint32_t) (seconds * 1000.0f);
+  }
+
+  bool condition_met() const {
+    switch ((int) params[1]) {
+      case ON:    return ha_value >= 0.5f;
+      case OFF:   return ha_value < 0.5f;
+      case ABOVE: return ha_value > params[2];
+      case BELOW: return ha_value < params[2];
+      default:    return false;  // any change: only on_state() can tell
+    }
+  }
+
+  void on_state(const std::string &state, float value, bool valid, uint32_t now_ms) override {
+    // unavailable/unknown never triggers. What was there before is kept, so
+    // coming back with the same state does not trigger either.
+    if (!valid) {
+      ha_valid = false;
+      return;
+    }
+    const bool first = !seen_;
+    const bool changed = state != ha_state_str;
+    Primitive::on_state(state, value, valid, now_ms);
+
+    const bool met = condition_met();
+    const bool triggered = (int) params[1] == ANY_CHANGE ? changed : met && !was_met_;
+    seen_ = true;
+    was_met_ = met;
+
+    // The first value after a restart never starts a timed alert
+    if (first || !triggered || duration_ms() == 0) return;
+    ESP_LOGD("the_circle", "When: %s = %s, layers shown for %.1f s",
+             ha_entity_id.c_str(), state.c_str(), duration_ms() / 1000.0f);
+    started_ms_ = now_ms;  // a new trigger restarts the time
+    running_ = true;
+  }
+
+  /// Whether the controlled layers are drawn now.
+  bool is_active(uint32_t now_ms) {
+    const uint32_t duration = duration_ms();
+    if (duration == 0) {
+      const bool shown = ha_bound && ha_valid && condition_met();
+      if (shown != shown_)
+        ESP_LOGD("the_circle", "When: %s, layers %s", ha_entity_id.c_str(), shown ? "shown" : "hidden");
+      shown_ = shown;
+      return shown;
+    }
+    if (running_ && now_ms - started_ms_ >= duration) {
+      running_ = false;
+      ESP_LOGD("the_circle", "When: %s, time over", ha_entity_id.c_str());
+    }
+    return running_;
+  }
+
+  void render(Color *buffer, int num_leds, uint32_t now_ms) override {}
+
+ private:
+  bool seen_{false};     // a valid value has arrived
+  bool was_met_{false};  // the condition with the last valid value
+  bool running_{false};  // a timed alert is on
+  bool shown_{false};    // last answer without a time, for the log
+  uint32_t started_ms_{0};
+};
+
+/**
+ * MASK – Keeps an arc of what is below and turns off the rest, or the opposite.
+ *
+ * params[0] = start angle, params[1] = end angle (0–360, clockwise)
+ * params[2] = 0 keep the arc, 1 turn off the arc
+ * When ha_bound: the value gives the length of the arc from the start angle,
+ * from no arc at value_map_min to the full ring at value_map_max.
+ */
+struct MaskPrimitive : Primitive {
+  MaskPrimitive() {
+    type = PRIM_MASK;
+    params[1] = 360;
+  }
+
+  void render(Color *buffer, int num_leds, uint32_t now_ms) override {
+    float length = ha_bound ? valid_mapped_value() * 360.0f : params[1] - params[0];
+    if (length < 0) length += 360.0f;  // past 12 o'clock
+    const int count = std::min(num_leds, (int) (length * num_leds / 360.0f + 0.5f));
+    const int first = angle_to_led(params[0], num_leds);
+    const bool turn_off_arc = (int) params[2] == 1;
+
+    for (int i = 0; i < num_leds; i++) {
+      const bool in_arc = i < count;
+      if (in_arc == turn_off_arc) buffer[(first + i) % num_leds] = Color(0, 0, 0);
+    }
+  }
+};
+
+/**
+ * ROTATE – Turns everything below it.
+ *
+ * params[0] = fixed angle (-360–360)
+ * params[1] = turns per minute (-60–60, negative = anticlockwise)
+ * When ha_bound: the value adds 0–360°.
+ */
+struct RotatePrimitive : Primitive {
+  RotatePrimitive() { type = PRIM_ROTATE; }
+
+  void render(Color *buffer, int num_leds, uint32_t now_ms) override {
+    float turns = params[0] / 360.0f;
+    if (ha_bound) turns += valid_mapped_value();
+    if (params[1] != 0.0f) {
+      // double: a float would move in jerks after some hours of uptime
+      const double period_ms = 60000.0 / params[1];
+      turns += (float) (fmod((double) now_ms, fabs(period_ms)) / period_ms);
+    }
+    int shift = (int) floorf(turns * num_leds + 0.5f) % num_leds;
+    if (shift < 0) shift += num_leds;
+    // The LED at 0 moves to `shift`
+    std::rotate(buffer, buffer + (num_leds - shift), buffer + num_leds);
+  }
+};
+
+/**
+ * TICKS – Evenly spaced marks, starting at 12 o'clock.
+ *
+ * params[0] = marks (1–60)
+ * params[1] = a larger mark every so many (0 = none)
+ * params[2] = extra LEDs on each side of normal marks
+ * params[3] = extra LEDs on each side of larger marks
+ *
+ * colors[0] = normal marks, colors[1] = larger marks (black = like colors[0])
+ */
+struct TicksPrimitive : Primitive {
+  TicksPrimitive() {
+    type = PRIM_TICKS;
+    params[0] = 12;
+    params[1] = 3;
+    params[3] = 1;
+  }
+
+  void render(Color *buffer, int num_leds, uint32_t now_ms) override {
+    const int marks = std::max(1, (int) params[0]);
+    const int every = (int) params[1];
+    const Color &second = colors[1];
+    const bool has_second = second.r || second.g || second.b;
+
+    // Larger marks last, so that a normal one never covers them
+    for (int large = 0; large <= 1; large++) {
+      const Color &c = large && has_second ? second : colors[0];
+      const Color dimmed((uint8_t) ((uint16_t) c.r * intensity / 255),
+                         (uint8_t) ((uint16_t) c.g * intensity / 255),
+                         (uint8_t) ((uint16_t) c.b * intensity / 255));
+      const int spread = std::min((int) params[large ? 3 : 2], num_leds / 2);
+      for (int m = 0; m < marks; m++) {
+        if ((every > 0 && m % every == 0) != (large == 1)) continue;
+        const int center = m * num_leds / marks;
+        for (int d = -spread; d <= spread; d++)
+          buffer[(center + d + num_leds) % num_leds] = dimmed;
+      }
+    }
+  }
+};
+
+// ═══════════════════════════════════════════════════════════════════════════
 // Control Primitives (non-visual, profile-level gates/triggers)
 // Stored in control_layers[4] per profile, evaluated before rendering.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -929,8 +1145,54 @@ inline Primitive *create_primitive(PrimitiveType type) {
     case PRIM_LUX_GATE:         return new LuxGatePrimitive();
     case PRIM_MMWAVE_GATE:      return new MmwaveGatePrimitive();
     case PRIM_HA_PRESENCE_GATE: return new HaPresenceGatePrimitive();
+    case PRIM_WHEN:             return new WhenPrimitive();
+    case PRIM_MASK:             return new MaskPrimitive();
+    case PRIM_ROTATE:           return new RotatePrimitive();
+    case PRIM_TICKS:            return new TicksPrimitive();
     default:             return nullptr;
   }
+}
+
+// ── Limits of the parameters ─────────────────────────────────────────────────
+
+struct ParamRange {
+  float min, max;
+  bool whole;  // whole numbers only
+};
+
+/**
+ * Bring the parameters of a composition primitive to the nearest valid value.
+ * Types 1–17 are left as they are, so profiles made earlier do not change.
+ * @returns a bit for each corrected parameter (bit 0 = param0)
+ *
+ * Ref: docs/SPEC.md – "Out-of-range parameters are limited to the nearest valid value"
+ */
+inline uint8_t limit_params(Primitive &prim) {
+  static const ParamRange RANGES[][4] = {
+      // When: layers, condition, threshold, seconds (at most a day)
+      {{1, 9, true}, {0, 4, true}, {-1e9f, 1e9f, false}, {0, 86400, false}},
+      // Mask: start, end, mode
+      {{0, 360, false}, {0, 360, false}, {0, 1, true}, {0, 0, true}},
+      // Rotate: angle, turns per minute
+      {{-360, 360, false}, {-60, 60, false}, {0, 0, true}, {0, 0, true}},
+      // Ticks: marks, larger mark every, size of normal and larger marks
+      {{1, 60, true}, {0, 60, true}, {0, 10, true}, {0, 10, true}},
+  };
+  if (prim.type < PRIM_WHEN || prim.type > PRIM_TICKS) return 0;
+
+  uint8_t corrected = 0;
+  for (int i = 0; i < 4; i++) {
+    const ParamRange &range = RANGES[prim.type - PRIM_WHEN][i];
+    float v = prim.params[i];
+    if (!std::isfinite(v)) v = 0.0f;
+    if (range.whole) v = roundf(v);
+    v = fmaxf(range.min, fminf(range.max, v));
+    if (v != prim.params[i]) {
+      prim.params[i] = v;
+      corrected |= 1 << i;
+    }
+  }
+  return corrected;
 }
 
 }  // namespace the_circle

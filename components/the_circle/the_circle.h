@@ -91,7 +91,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   // an action response instead of a text sensor state.
   // Ref: https://esphome.io/components/api/ (api.respond)
 
-  /// {"active":0,"count":10,"layers":10,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}
+  /// {"active":0,"count":10,"layers":10,"types":21,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}
   std::string export_profiles_list() { return this->serialize_profiles_list_(); }
 
   /// Full configuration of one profile; empty string if the index is invalid.
@@ -628,6 +628,12 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     prim->intensity =
         (uint8_t) std::min<int32_t>(255, std::max<int32_t>(0, intensity));
 
+    warn_corrected_params(*prim, profile, strip, layer);
+    if (prim_type == PRIM_WHEN && entity_id.empty()) {
+      ESP_LOGW("the_circle", "P%d S%d L%d: When needs an entity, its layers stay hidden",
+               (int) profile, (int) strip, (int) layer);
+    }
+
     // Install into profile (transfers ownership, deletes old primitive)
     this->profiles_[profile].set_layer(strip, layer, prim);
 
@@ -769,10 +775,9 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
    * JSON format (compact, only non-empty layers):
    * {"p":0,"n":"Clock","a":1,"s":[
    *   {"i":0,"l":[
-   *     {"i":0,"t":1,"c":[[255,0,0],[0,0,0],[0,0,0],[0,0,0]],
-   *      "p":[0.0,3.0,0.0,0.0,0.0,0.0,0.0,0.0],
-   *      "int":255,"eid":"sensor.x","vn":0.0,"vx":360.0,
-   *      "th":{"on":0,"t1":33.0,"t2":66.0,"c":[[0,255,0],[255,255,0],[255,0,0]]}}
+   *     {"i":0,"t":1,"c":[[255,0,0]],"p":[0,3,0,0],"int":200,
+   *      "eid":"sensor.x","vx":360,"hv":90,
+   *      "th":{"on":1,"t1":33,"t2":66,"c":[[0,255,0],[255,255,0],[255,0,0]]}}
    *   ]}
    * ]}
    */
@@ -860,6 +865,22 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   // Helpers
   // ══════════════════════════════════════════════════════════════════════
 
+ public:
+  /**
+   * Limit the parameters of a new primitive (types 18+) and say so in the log.
+   * Ref: docs/SPEC.md – "Rules for all primitives"
+   */
+  static void warn_corrected_params(Primitive &prim, int profile, int strip, int layer) {
+    const uint8_t corrected = limit_params(prim);
+    for (int i = 0; i < 4; i++) {
+      if (corrected & (1 << i)) {
+        ESP_LOGW("the_circle", "P%d S%d L%d: param%d out of range, set to %g",
+                 profile, strip, layer, i, prim.params[i]);
+      }
+    }
+  }
+
+ private:
   /**
    * Validate profile/strip/layer indices.
    */
@@ -939,11 +960,17 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   };
 
   /**
-   * Track which entity_ids we have already subscribed to,
-   * to avoid duplicate subscribe_homeassistant_state() calls.
-   * (ESPHome does not deduplicate internally.)
+   * Entities we have already subscribed to, to avoid duplicate
+   * subscribe_homeassistant_state() calls (ESPHome does not deduplicate
+   * internally), each with its last state: Home Assistant sends a state only
+   * when it changes, so a layer configured later gets it from here.
    */
-  std::vector<std::string> subscribed_entities_;
+  struct Subscription {
+    std::string entity_id;
+    std::string state;
+    bool received;
+  };
+  std::vector<Subscription> subscribed_entities_;
 
   /**
    * All active bindings (coordinate-based).
@@ -1009,9 +1036,16 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
     // Subscribe only if we haven't already for this entity_id
     bool already_subscribed = false;
-    for (const auto &eid : this->subscribed_entities_) {
-      if (eid == entity_id) {
+    for (const auto &sub : this->subscribed_entities_) {
+      if (sub.entity_id == entity_id) {
         already_subscribed = true;
+        // Visual layers only: a buzzer must not sound because it was configured
+        Primitive *prim = strip >= 0 ? bound_primitive_(binding) : nullptr;
+        if (sub.received && prim) {
+          bool valid;
+          float value = parse_state_(sub.state, valid);
+          prim->on_state(sub.state, value, valid, millis());
+        }
         break;
       }
     }
@@ -1020,7 +1054,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       subscribe_homeassistant_state(
           &TheCircleComponent::on_ha_state_changed_,
           entity_id);
-      this->subscribed_entities_.push_back(entity_id);
+      this->subscribed_entities_.push_back({entity_id, "", false});
       ESP_LOGD("the_circle", "Subscribed to HA entity: %s", entity_id.c_str());
     }
   }
@@ -1059,70 +1093,53 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   // 2027.1.0). StringRef è null-terminated: .c_str() è sicuro; supporta ==
   // e .empty(). Ref: custom_api_device.h (overload StringRef).
   void on_ha_state_changed_(const std::string &entity_id, StringRef state) {
-    // Parse value: numeric first, then string mapping
-    float val = 0.0f;
-    bool parsed = false;
-
-    // Skip unavailable/unknown early (StringRef supporta ==)
-    if (state == "unavailable" || state == "unknown") {
-      val = -1.0f;
-      parsed = true;
-    }
-
-    if (!parsed) {
-      // Try numeric parse (StringRef è null-terminated → c_str() sicuro)
-      const char *cstr = state.c_str();
-      char *end = nullptr;
-      float numeric = strtof(cstr, &end);
-      if (end != cstr && (*end == '\0' || *end == ' ')) {
-        val = numeric;
-        parsed = true;
-      }
-    }
-
-    // Costruzione della std::string solo se serve (mapping/salvataggio):
-    // per i rami numerici sopra evitiamo l'allocazione.
-    std::string state_str;
-    if (!parsed) {
-      // String state → float mapping (map_string_state richiede std::string)
-      state_str = std::string(state.c_str());
-      val = map_string_state(state_str);
-    }
+    const std::string state_str(state.c_str());
+    bool valid;
+    const float val = parse_state_(state_str, valid);
+    const uint32_t now = millis();
 
     ESP_LOGD("the_circle", "HA state: %s = %s → %.2f",
              entity_id.c_str(), state.c_str(), val);
 
-    // Fan out to all bound primitives via coordinates
+    for (auto &sub : this->subscribed_entities_) {
+      if (sub.entity_id != entity_id) continue;
+      sub.state = state_str;
+      sub.received = true;
+    }
+
+    // Fan out to all bound primitives, whatever profile is shown
     for (const auto &b : this->bindings_) {
       if (b.entity_id != entity_id) continue;
-
-      // Resolve primitive from coordinates
-      if (b.profile < 0 || b.profile >= this->num_profiles_) continue;
-
-      Primitive *prim = nullptr;
-      if (b.strip == -1) {
-        // Control layer: strip=-1, layer=control slot index
-        if (b.layer >= 0 && b.layer < MAX_CONTROL_LAYERS) {
-          auto &cl = this->profiles_[b.profile].control_layers[b.layer];
-          if (cl.enabled && cl.primitive) prim = cl.primitive;
-        }
-      } else {
-        // Visual layer
-        if (b.strip >= 0 && b.strip < MAX_STRIPS &&
-            b.layer >= 0 && b.layer < this->layers_per_strip_) {
-          auto &ly = this->profiles_[b.profile].layers[b.strip][b.layer];
-          if (ly.enabled && ly.primitive) prim = ly.primitive;
-        }
-      }
-
-      if (!prim) continue;
-
-      // Update the primitive's ha_value
-      prim->ha_value = val;
-      // Store raw string for potential future use
-      if (state_str.empty()) state_str = std::string(state.c_str());
-      prim->ha_state_str = state_str;
+      Primitive *prim = bound_primitive_(b);
+      if (prim) prim->on_state(state_str, val, valid, now);
     }
+  }
+
+  /**
+   * A Home Assistant state as a number: numeric first, then map_string_state().
+   * @param valid  Set to false for unavailable and unknown (the result is -1)
+   */
+  static float parse_state_(const std::string &state, bool &valid) {
+    valid = state != "unavailable" && state != "unknown";
+    if (!valid) return -1.0f;
+    char *end = nullptr;
+    const float numeric = strtof(state.c_str(), &end);
+    if (end != state.c_str() && (*end == '\0' || *end == ' ')) return numeric;
+    return map_string_state(state);
+  }
+
+  /// The primitive at the coordinates of a binding, or nullptr.
+  Primitive *bound_primitive_(const EntityBinding &b) {
+    if (b.profile < 0 || b.profile >= this->num_profiles_) return nullptr;
+    Layer *layer = nullptr;
+    if (b.strip == -1) {
+      // Control layer: strip = -1, layer = slot
+      if (b.layer >= 0 && b.layer < MAX_CONTROL_LAYERS)
+        layer = &this->profiles_[b.profile].control_layers[b.layer];
+    } else if (b.strip >= 0 && b.strip < MAX_STRIPS && b.layer >= 0 && b.layer < this->layers_per_strip_) {
+      layer = &this->profiles_[b.profile].layers[b.strip][b.layer];
+    }
+    return layer && layer->enabled ? layer->primitive : nullptr;
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -1161,6 +1178,8 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     json += std::to_string(this->num_profiles_);
     json += ",\"layers\":";  // per strip, since v3.0
     json += std::to_string(this->layers_per_strip_);
+    json += ",\"types\":";  // highest visual type, since v3.1
+    json += std::to_string(PRIM_MAX - 1);
     json += ",\"leds\":[";
     for (int s = 0; s < MAX_STRIPS; s++) {
       if (s > 0) json += ",";
@@ -1181,7 +1200,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
   /**
    * Serialize a single profile to compact JSON.
-   * Only includes non-empty layers to save space.
+   * Only includes strips and layers in use, to save space.
    */
   std::string serialize_profile_(int p) {
     auto &prof = this->profiles_[p];
@@ -1191,8 +1210,11 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     json += escape_json_(prof.name);
     json += "\",\"s\":[";
 
+    bool first_strip = true;
     for (int s = 0; s < MAX_STRIPS; s++) {
-      if (s > 0) json += ",";
+      if (prof.layer_count[s] == 0) continue;
+      if (!first_strip) json += ",";
+      first_strip = false;
       json += "{\"i\":";
       json += std::to_string(s);
       json += ",\"l\":[";
@@ -1226,6 +1248,9 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
   /**
    * Serialize a single layer/primitive to JSON.
+   * What has its default value is left out: int 255, vn 0, vx 100, hv 0,
+   * thresholds off, black colors after the first.
+   * Ref: docs/SPEC.md – "Data for the card"
    */
   std::string serialize_layer_(int layer_idx, const Primitive *prim) {
     std::string json = "{\"i\":";
@@ -1233,68 +1258,59 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     json += ",\"t\":";
     json += std::to_string(prim->type);
 
-    // Colors: [[r,g,b],[r,g,b],[r,g,b],[r,g,b]]
-    json += ",\"c\":[";
-    for (int c = 0; c < MAX_COLORS; c++) {
-      if (c > 0) json += ",";
-      json += "[";
-      json += std::to_string(prim->colors[c].r);
-      json += ",";
-      json += std::to_string(prim->colors[c].g);
-      json += ",";
-      json += std::to_string(prim->colors[c].b);
-      json += "]";
-    }
-    json += "]";
+    // Colors: [[r,g,b],...], without the black ones at the end
+    int colors = MAX_COLORS;
+    while (colors > 1 && is_black_(prim->colors[colors - 1])) colors--;
+    json += ",\"c\":";
+    json += serialize_colors_(prim->colors, colors);
 
-    // Params: [p0,p1,...,p7]
+    // Params: [p0,p1,p2,p3], and the others only if used
+    int params = 8;
+    while (params > 4 && prim->params[params - 1] == 0.0f) params--;
     json += ",\"p\":[";
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < params; i++) {
       if (i > 0) json += ",";
       json += to_string_compact_(prim->params[i]);
     }
     json += "]";
 
-    // Intensity
-    json += ",\"int\":";
-    json += std::to_string(prim->intensity);
+    if (prim->intensity != 255) json += ",\"int\":" + std::to_string(prim->intensity);
 
     // HA binding
     if (prim->ha_bound && !prim->ha_entity_id.empty()) {
       json += ",\"eid\":\"";
       json += escape_json_(prim->ha_entity_id);
-      json += "\",\"vn\":";
-      json += to_string_compact_(prim->value_map_min);
-      json += ",\"vx\":";
-      json += to_string_compact_(prim->value_map_max);
-      json += ",\"hv\":";
-      json += to_string_compact_(prim->ha_value);
+      json += "\"";
+      if (prim->value_map_min != 0.0f) json += ",\"vn\":" + to_string_compact_(prim->value_map_min);
+      if (prim->value_map_max != 100.0f) json += ",\"vx\":" + to_string_compact_(prim->value_map_max);
+      if (prim->ha_value != 0.0f) json += ",\"hv\":" + to_string_compact_(prim->ha_value);
     }
 
     // Threshold
-    json += ",\"th\":{\"on\":";
-    json += prim->threshold.enabled ? "1" : "0";
     if (prim->threshold.enabled) {
-      json += ",\"t1\":";
+      json += ",\"th\":{\"on\":1,\"t1\":";
       json += to_string_compact_(prim->threshold.threshold1);
       json += ",\"t2\":";
       json += to_string_compact_(prim->threshold.threshold2);
-      json += ",\"c\":[";
-      for (int t = 0; t < 3; t++) {
-        if (t > 0) json += ",";
-        json += "[";
-        json += std::to_string(prim->threshold.colors[t].r);
-        json += ",";
-        json += std::to_string(prim->threshold.colors[t].g);
-        json += ",";
-        json += std::to_string(prim->threshold.colors[t].b);
-        json += "]";
-      }
-      json += "]";
+      json += ",\"c\":";
+      json += serialize_colors_(prim->threshold.colors, 3);
+      json += "}";
     }
-    json += "}}";
-
+    json += "}";
     return json;
+  }
+
+  static bool is_black_(const Color &c) { return c.r == 0 && c.g == 0 && c.b == 0; }
+
+  /// [[r,g,b],[r,g,b]]
+  static std::string serialize_colors_(const Color *colors, int count) {
+    std::string json = "[";
+    for (int i = 0; i < count; i++) {
+      if (i > 0) json += ",";
+      json += "[" + std::to_string(colors[i].r) + "," + std::to_string(colors[i].g) + "," +
+              std::to_string(colors[i].b) + "]";
+    }
+    return json + "]";
   }
 
   /**

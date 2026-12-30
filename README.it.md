@@ -6,7 +6,7 @@
 
 ## Panoramica
 
-The Circle è un componente esterno ESPHome che trasforma 3 strip LED circolari concentriche in un sistema componibile di notifiche e orologio. Gli effetti visivi sono costruiti da 13 **primitive** riusabili, composte in **profili** con fino a 10 layer per strip, e collegabili dinamicamente a entità Home Assistant a runtime — senza ricompilare.
+The Circle è un componente esterno ESPHome che trasforma 3 strip LED circolari concentriche in un sistema componibile di notifiche e orologio. Gli effetti visivi sono costruiti da 17 **primitive** riusabili, composte in **profili** con fino a 10 layer per strip, e collegabili dinamicamente a entità Home Assistant a runtime — senza ricompilare.
 
 ## Installazione
 
@@ -44,7 +44,185 @@ external_components:
 | <img src="images/gradient.svg" width="120" alt="Sfumatura"><br>**Sfumatura**<br>Una sfumatura da un colore all'altro lungo un arco. | <img src="images/segment.svg" width="120" alt="Segmenti"><br>**Segmenti**<br>Fino a quattro parti proporzionali ai valori. | <img src="images/pulse.svg" width="120" alt="Respiro"><br>**Respiro**<br>Tutto l'anello si accende e si spegne piano. | <img src="images/spin.svg" width="120" alt="Rotazione"><br>**Rotazione**<br>Un punto che gira di continuo. |
 | <img src="images/rainbow.svg" width="120" alt="Arcobaleno"><br>**Arcobaleno**<br>Tutti i colori che girano sull'anello. | <img src="images/strobe.svg" width="120" alt="Lampeggio"><br>**Lampeggio**<br>Tutto l'anello lampeggia. Ideale per gli allarmi. | <img src="images/sparkle.svg" width="120" alt="Scintille"><br>**Scintille**<br>Punti casuali che si accendono e si spengono. | <img src="images/comet.svg" width="120" alt="Cometa"><br>**Cometa**<br>Un punto che gira con una coda che sfuma. |
 | <img src="images/threshold.svg" width="120" alt="Soglie"><br>**Soglie**<br>Il colore dipende dal valore di un'entità: basso, medio o alto. | <img src="images/buzzer.svg" width="120" alt="Cicalino"><br>**Cicalino**<br>Suona quando un'entità si accende. | <img src="images/lux_gate.svg" width="120" alt="Regola luce"><br>**Regola luce**<br>Mostra il profilo solo se la stanza è abbastanza buia. | <img src="images/mmwave_gate.svg" width="120" alt="Regola radar"><br>**Regola radar**<br>Mostra il profilo solo se c'è qualcuno vicino. |
-| <img src="images/ha_presence_gate.svg" width="120" alt="Regola presenza"><br>**Regola presenza**<br>Mostra il profilo solo se un'entità di Home Assistant segnala una presenza. |  |  |  |
+| <img src="images/ha_presence_gate.svg" width="120" alt="Regola presenza"><br>**Regola presenza**<br>Mostra il profilo solo se un'entità di Home Assistant segnala una presenza. | <img src="images/when.svg" width="120" alt="Quando"><br>**Quando**<br>Mostra i livelli successivi solo se una condizione è vera, o per alcuni secondi. Ideale per un campanello sopra l'orologio. | <img src="images/mask.svg" width="120" alt="Maschera"><br>**Maschera**<br>Lascia un arco dei livelli sotto e spegne il resto. Un'entità può dare la lunghezza. | <img src="images/rotate.svg" width="120" alt="Ruota"><br>**Ruota**<br>Ruota tutti i livelli sotto, di un angolo fisso o di continuo. |
+| <img src="images/ticks.svg" width="120" alt="Tacche"><br>**Tacche**<br>Tacche a distanza uguale, come un quadrante. Se il secondo colore è nero, le tacche grandi usano il primo. |  |  |  |
+
+## Primitive di composizione (18–21)
+
+Dalla v3.1. Si mettono nei layer visivi e agiscono sugli altri layer della stessa strip: When sui successivi, Mask e Rotate su ciò che i layer sotto hanno disegnato. I layer sopra Mask e Rotate non cambiano.
+
+| # | Tipo | `param0` | `param1` | `param2` | `param3` | Entità |
+|---|------|----------|----------|----------|----------|--------|
+| 18 | when | layer successivi controllati, 1–9, contando i vuoti | condizione: 0 acceso, 1 spento, 2 sopra, 3 sotto, 4 ogni cambiamento | soglia per sopra e sotto | secondi, 0 = finché è vera | obbligatoria |
+| 19 | mask | angolo iniziale 0–360 | angolo finale 0–360 | 0 tiene l'arco, 1 lo spegne | — | facoltativa: lunghezza dell'arco |
+| 20 | rotate | angolo fisso da -360 a 360 | giri al minuto da -60 a 60, negativo = antiorario | — | — | facoltativa: aggiunge da 0 a 360° |
+| 21 | ticks | tacche 1–60 | una tacca grande ogni 0–60, 0 = nessuna | LED in più per lato, tacche normali 0–10 | LED in più per lato, tacche grandi 0–10 | — |
+
+- I parametri fuori dai limiti sono portati al valore valido più vicino, con un avviso nel log.
+- Un'entità `unavailable` o `unknown` non fa mai scattare nulla e non disegna nulla.
+- When a tempo: i layer restano visibili per tutto il tempo anche se l'entità torna indietro, e un nuovo evento fa ripartire il tempo. "Ogni cambiamento" serve per i campanelli e dura 10 secondi se non indichi un tempo. Il primo valore dopo un riavvio non fa mai partire un avviso a tempo.
+- Ticks: il colore 0 è delle tacche normali, il colore 1 di quelle grandi. Se il colore 1 è nero, si usa il colore 0.
+- Home Assistant invia lo stato di un'entità **mai usata prima** solo alla connessione successiva. Se un layer non reagisce a una nuova entità, ricarica una volta l'integrazione ESPHome del dispositivo.
+
+### Campanello sopra l'orologio
+
+```yaml
+# Il layer 4 mostra il layer 5 per 10 secondi a ogni suonata
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 0
+    strip: 0
+    layer: 4
+    type: 18
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 1          # un layer
+    param1: 4          # ogni cambiamento
+    param2: 0          # non usato
+    param3: 10         # secondi
+    entity_id: event.campanello
+    value_min: 0
+    value_max: 100
+    intensity: 255
+# Layer 5: lampeggio rosso, sopra l'orologio dei layer 0-3
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 0
+    strip: 0
+    layer: 5
+    type: 10
+    color_r: 255
+    color_g: 0
+    color_b: 0
+    param0: 3          # lampeggi al secondo
+    param1: 0.5        # metà acceso
+    param2: 0
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+### Avanzamento del forno arcobaleno
+
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 4
+    strip: 0
+    layer: 0
+    type: 9
+    color_r: 255
+    color_g: 255
+    color_b: 255
+    param0: 5          # giri al minuto
+    param1: 0
+    param2: 0
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 4
+    strip: 0
+    layer: 1
+    type: 19
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 0          # da ore 12
+    param1: 360        # non usato con un’entità
+    param2: 0          # tiene l’arco
+    param3: 0
+    entity_id: sensor.forno_program_progress
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+### Orologio a ombre
+
+I punti di ore e minuti sono ruotati di 180°: la luce sta dalla parte opposta della lancetta e un oggetto al centro proietta l'ombra sull'ora giusta.
+
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 6
+    strip: 0
+    layer: 0
+    type: 1
+    color_r: 255
+    color_g: 255
+    color_b: 255
+    param0: 0          # dall'entità
+    param1: 5          # LED per lato
+    param2: 0
+    param3: 0
+    entity_id: sensor.the_circle_clock_hour_angle
+    value_min: 0
+    value_max: 360
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 6
+    strip: 0
+    layer: 1
+    type: 1
+    color_r: 255
+    color_g: 255
+    color_b: 255
+    param0: 0          # dall'entità
+    param1: 3          # LED per lato
+    param2: 0
+    param3: 0
+    entity_id: sensor.the_circle_clock_minute_angle
+    value_min: 0
+    value_max: 360
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 6
+    strip: 0
+    layer: 2
+    type: 20
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 180        # gradi
+    param1: 0          # fermo
+    param2: 0
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+### Quadrante
+
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 1
+    strip: 0
+    layer: 0
+    type: 21
+    color_r: 60
+    color_g: 60
+    color_b: 80
+    param0: 12         # tacche
+    param1: 3          # una grande ogni 3
+    param2: 0          # dimensione normale
+    param3: 1          # dimensione grande
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
 
 ## Esempi d'Uso
 
@@ -150,6 +328,8 @@ Le due azioni `get_profiles` e `get_profile` vanno aggiunte sotto `api: actions:
 come in `the-circle.yaml`. Il sensore testuale `profiles_list` contiene solo
 `{"active":1,"rev":12}` e cambia a ogni modifica: la card capisce così quando rileggere.
 
+Dalla v3.1 un profilo omette ciò che ha il valore predefinito, quindi il testo è circa il 40% più corto: strip senza layer, colori neri dopo il primo, `int` 255, `vn` 0, `vx` 100, `hv` 0, soglie spente (`th`) e parametri 4–7 a zero. Lo leggono le card dalla 2.0 in poi. I dati salvati in flash non cambiano. `get_profiles` indica in `types` il tipo di primitiva più alto del firmware.
+
 ## Salvataggio dei profili (v3.0)
 
 `save_profiles` scrive i profili in flash in sottofondo, un layer per fotogramma, quindi gli anelli continuano a muoversi.
@@ -160,6 +340,10 @@ come in `the-circle.yaml`. Il sensore testuale `profiles_list` contiene solo
 - Un riavvio normale o un aggiornamento attende la fine del salvataggio. Se manca la corrente a metà, i layer non ancora scritti restano alla versione precedente.
 
 Per tenere d'occhio la scheda, `the-circle.yaml` aggiunge due sensori con il [componente debug](https://esphome.io/components/debug/): memoria libera (`Free Memory`) e durata del ciclo (`Loop Time`).
+
+### Aggiornare dalla 3.0
+
+Ricompila con la 3.1; i profili non cambiano. Per i nuovi tipi serve la card 2.1. Se torni alla 3.0, i layer con i tipi 18–21 non vengono caricati.
 
 ### Aggiornare dalla 2.x
 

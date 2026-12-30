@@ -133,6 +133,10 @@ void ParamNumber::control(float value) {
   auto *prim = this->circle_->get_edit_primitive();
   if (!prim || this->param_index_ < 0 || this->param_index_ >= 8) return;
   prim->params[this->param_index_] = value;
+  // Types 18+ have limits: show the value that was kept
+  TheCircleComponent::warn_corrected_params(*prim, this->circle_->get_edit_profile(),
+                                            this->circle_->get_edit_strip(), this->circle_->get_edit_layer());
+  if (prim->params[this->param_index_] != value) this->publish_state(prim->params[this->param_index_]);
 }
 
 void ColorComponentNumber::setup() { this->publish_state(0.0f); }

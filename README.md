@@ -4,7 +4,7 @@
 
 <p align="center"><img src="images/the-circle.svg" width="260" alt="Two LED rings showing a rainbow, a comet and a clock hand"></p>
 
-<p align="center"><em>17 composable primitives · 10 named profiles · runtime HA binding · 4 control layers</em></p>
+<p align="center"><em>21 composable primitives · 10 named profiles · runtime HA binding · 4 control layers</em></p>
 
 ## Overview
 
@@ -59,7 +59,7 @@ external_components:
 │ TheCircleComponent (ESP32)                        │
 │  ├─ Profiles[10]                                  │
 │  │   ├─ Visual Layers[3 strips][10 layers]        │
-│  │   │   └─ Primitive (dot/arc/trail/...)          │
+│  │   │   └─ Primitive (dot/arc/when/mask/...)      │
 │  │   └─ Control Layers[4]                         │
 │  │       └─ buzzer / lux_gate / mmwave / ha_gate  │
 │  ├─ Renderer (painter's algorithm, ~60fps)        │
@@ -735,6 +735,249 @@ String states are automatically mapped: `home`→1, `not_home`→0, `on`→1, `o
 
 ---
 
+## Composition Primitives (18–21)
+
+Since v3.1. They go in the visual layers and work on the other layers of the same strip: When on the next ones, Mask and Rotate on what the layers below have drawn. Layers above Mask and Rotate are not affected.
+
+- Parameters outside the range are set to the nearest valid value, with a warning in the log.
+- An entity that is `unavailable` or `unknown` never triggers and draws nothing.
+- Home Assistant sends the state of a **newly** used entity only at the next connection. If a layer does not react to a new entity, reload the ESPHome integration of the device once.
+
+---
+
+### 18. When (type: 18)
+
+<img src="images/when.svg" width="120" alt="when primitive"/>
+
+Shows the next layers only while a condition is true, or for a set time after it becomes true.
+
+| Param | Field | Description | Default |
+|-------|-------|-------------|---------|
+| Layers | `param0` | Next layers controlled, 1–9, counting empty ones | 1 |
+| Condition | `param1` | 0 on, 1 off, 2 above, 3 below, 4 any change | 0 |
+| Threshold | `param2` | Limit for above and below | 0 |
+| Seconds | `param3` | 0 = as long as the condition is true; at most 86400 | 0 |
+
+The entity is required. `value_min`, `value_max`, colours and intensity are not used.
+
+- With a time set, the layers stay for the whole time even if the entity goes back. A new trigger restarts the time.
+- "Any change" is for doorbells and other event entities. It lasts 10 seconds if no time is given.
+- The first value received after a restart never starts a timed alert.
+- The time keeps running if the profile is changed meanwhile.
+
+**Example: flash for 10 seconds when someone rings**
+```yaml
+# Layer 4 shows layer 5 for 10 seconds at every ring
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 0
+    strip: 0
+    layer: 4
+    type: 18
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 1          # one layer
+    param1: 4          # any change
+    param2: 0          # not used
+    param3: 10         # seconds
+    entity_id: event.doorbell
+    value_min: 0
+    value_max: 100
+    intensity: 255
+# Layer 5: red strobe, over the clock drawn by layers 0-3
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 0
+    strip: 0
+    layer: 5
+    type: 10
+    color_r: 255
+    color_g: 0
+    color_b: 0
+    param0: 3          # flashes per second
+    param1: 0.5        # half on
+    param2: 0
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+---
+
+### 19. Mask (type: 19)
+
+<img src="images/mask.svg" width="120" alt="mask primitive"/>
+
+Keeps an arc of what is below and turns off the rest, or the opposite.
+
+| Param | Field | Description | Default |
+|-------|-------|-------------|---------|
+| Start angle | `param0` | 0–360 | 0 |
+| End angle | `param1` | 0–360, not used with an entity | 360 |
+| Mode | `param2` | 0 keep the arc, 1 turn off the arc | 0 |
+
+With an entity, the value sets the length of the arc: none at `value_min`, the full ring at `value_max`.
+
+**Example: rainbow progress bar of the oven**
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 4
+    strip: 0
+    layer: 0
+    type: 9
+    color_r: 255
+    color_g: 255
+    color_b: 255
+    param0: 5          # turns per minute
+    param1: 0
+    param2: 0
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 4
+    strip: 0
+    layer: 1
+    type: 19
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 0          # from 12 o’clock
+    param1: 360        # not used with an entity
+    param2: 0          # keep the arc
+    param3: 0
+    entity_id: sensor.oven_program_progress
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+---
+
+### 20. Rotate (type: 20)
+
+<img src="images/rotate.svg" width="120" alt="rotate primitive"/>
+
+Turns everything below it.
+
+| Param | Field | Description | Default |
+|-------|-------|-------------|---------|
+| Fixed angle | `param0` | -360–360 | 0 |
+| Speed | `param1` | -60–60 turns per minute, negative is anticlockwise | 0 |
+
+With an entity, the value adds 0° (`value_min`) to 360° (`value_max`).
+
+**Example: finger-shadow clock.** The hour and minute dots are turned by 180°, so the light is opposite to the hand and an object in the centre casts its shadow on the right time.
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 6
+    strip: 0
+    layer: 0
+    type: 1
+    color_r: 255
+    color_g: 255
+    color_b: 255
+    param0: 0          # from the entity
+    param1: 5          # LEDs on each side
+    param2: 0
+    param3: 0
+    entity_id: sensor.the_circle_clock_hour_angle
+    value_min: 0
+    value_max: 360
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 6
+    strip: 0
+    layer: 1
+    type: 1
+    color_r: 255
+    color_g: 255
+    color_b: 255
+    param0: 0          # from the entity
+    param1: 3          # LEDs on each side
+    param2: 0
+    param3: 0
+    entity_id: sensor.the_circle_clock_minute_angle
+    value_min: 0
+    value_max: 360
+    intensity: 255
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 6
+    strip: 0
+    layer: 2
+    type: 20
+    color_r: 0
+    color_g: 0
+    color_b: 0
+    param0: 180        # degrees
+    param1: 0          # not moving
+    param2: 0
+    param3: 0
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+```
+
+---
+
+### 21. Ticks (type: 21)
+
+<img src="images/ticks.svg" width="120" alt="ticks primitive"/>
+
+Draws evenly spaced marks, starting at 12 o'clock.
+
+| Param | Field | Description | Default |
+|-------|-------|-------------|---------|
+| Marks | `param0` | 1–60 | 12 |
+| Larger mark every | `param1` | 0–60, 0 = none | 3 |
+| Normal size | `param2` | 0–10 extra LEDs on each side | 0 |
+| Larger size | `param3` | 0–10 extra LEDs on each side | 1 |
+
+`color[0]` is for normal marks and `color[1]` for larger ones. If `color[1]` is black, larger marks use `color[0]`.
+
+**Example: clock face with yellow quarters**
+```yaml
+- action: esphome.the_circle_configure_layer
+  data:
+    profile: 1
+    strip: 0
+    layer: 0
+    type: 21
+    color_r: 60
+    color_g: 60
+    color_b: 80
+    param0: 12         # marks
+    param1: 3          # a larger one every 3
+    param2: 0          # normal size
+    param3: 1          # larger size
+    entity_id: ""
+    value_min: 0
+    value_max: 100
+    intensity: 255
+- action: esphome.the_circle_set_layer_color
+  data:
+    profile: 1
+    strip: 0
+    layer: 0
+    color_index: 1       # larger marks
+    r: 255
+    g: 200
+    b: 0
+```
+
+---
+
 ## HA Services
 
 ### Visual Layer Services
@@ -844,10 +1087,12 @@ api:
               root["data"] = id(circle).export_profile(profile);
 ```
 
-- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
+- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"types":21,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
 - `esphome.the_circle_get_profile` → `{"p":0,"n":"Clock","s":[{"i":0,"l":[{"i":0,"t":1,...}]}],"cl":[...]}` (`cl` = control layers)
 
-A strip that is not fitted reports 0 LEDs.
+A strip that is not fitted reports 0 LEDs. `types` is the highest primitive type of this firmware (since v3.1).
+
+Since v3.1 a profile leaves out what has its default value, so the text is about 40% shorter: strips without layers, black colours after the first, `int` 255, `vn` 0, `vx` 100, `hv` 0, thresholds that are off (`th`) and parameters 4–7 when they are 0. Card 2.0 and later read it. What is saved in flash does not change.
 
 The text sensor `profiles_list` holds only `{"active":1,"rev":12}`: it changes with every edit or profile switch, so a card knows when to read again. `profile_config` holds the whole profile if it fits, otherwise `{"p":1,"rev":12}`.
 
@@ -876,6 +1121,10 @@ sensor:
       name: "Loop Time"
 ```
 
+### Upgrading from 3.0
+
+Rebuild with 3.1; profiles do not change. The new types need card 2.1. If you go back to 3.0, layers with types 18–21 are not loaded.
+
 ### Upgrading from 2.x
 
 Set `layers_per_strip: 10` and compile again. The card needs version 2.0 to show the new layers.
@@ -894,7 +1143,7 @@ the-circle/
 ├── hacs.json                               # HACS metadata
 ├── images/                                 # Animations of the primitives
 ├── docs/SPEC.md                            # Specification
-├── tests/                                  # Storage test, runs on a PC
+├── tests/                                  # Storage and layer tests, run on a PC
 ├── translations/                           # Entity labels (en/it/fr/es/de)
 └── components/the_circle/
     ├── __init__.py                          # Component registration + codegen
@@ -902,7 +1151,7 @@ the-circle/
     ├── number.py                            # Number entity platform
     ├── text.py                              # Text entity platform
     ├── text_sensor.py                       # JSON export sensors
-    ├── primitive.h                          # 17 primitive types
+    ├── primitive.h                          # 21 primitive types
     ├── profile.h                            # Profile (10 visual + 4 control layers)
     ├── renderer.h                           # Painter's algorithm compositor
     ├── storage.h                            # Flash persistence (NVS)

@@ -7,6 +7,8 @@
  *   2. For each layer (0 → N-1), call primitive->render()
  *   3. Each primitive writes only the LEDs it uses
  *   4. Later layers overwrite earlier ones on same LED
+ *      (mask and rotate change what the layers below have drawn; an inactive
+ *      when skips the next layers)
  *   5. Copy final buffer to the AddressableLight
  *
  * Ref: Requirement – "painter's algorithm (ultimo layer vince su conflitto LED)"
@@ -44,6 +46,15 @@ inline void render_strip(Profile &profile, int strip_idx,
   for (int l = 0; l < profile.layer_count[strip_idx]; l++) {
     Layer &layer = profile.layers[strip_idx][l];
     if (!layer.enabled || !layer.primitive) continue;
+
+    // When (18): skip the layers it controls while its condition is not met.
+    // They are counted by position, empty ones included.
+    // Ref: docs/SPEC.md – "When (18)"
+    if (layer.primitive->type == PRIM_WHEN) {
+      auto *when = static_cast<WhenPrimitive *>(layer.primitive);
+      if (!when->is_active(now_ms)) l += when->layers();
+      continue;
+    }
 
     // Each primitive writes its LEDs into work_buffer,
     // overwriting whatever was there (painter's)

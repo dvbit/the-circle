@@ -46,7 +46,7 @@ Shows the next layers only while a condition is true, or for a set time after it
 | Parameter 0: layers controlled | 1 to 9, counting empty ones | 1 |
 | Parameter 1: condition | 0 on, 1 off, 2 above, 3 below, 4 any change | 0 |
 | Parameter 2: threshold | Any number, for above and below | 0 |
-| Parameter 3: seconds | 0 = as long as the condition is true | 0 |
+| Parameter 3: seconds | 0 = as long as the condition is true, at most 86400 | 0 |
 | Entity | Required | None |
 
 - With a time set, the layers stay visible for the whole time even if the entity goes back. A new trigger restarts the time.
@@ -88,6 +88,10 @@ Draws evenly spaced marks, starting at 12 o’clock.
 | Parameter 2: size of normal marks | 0 to 10 extra LEDs on each side | 0 |
 | Parameter 3: size of larger marks | 0 to 10 extra LEDs on each side | 1 |
 | Colour 1 and colour 2 | Normal marks and larger marks | White; colour 2 follows colour 1 if black |
+
+### Data for the card
+
+The text that `get_profile` returns leaves out empty strips and everything that has its default value. `get_profiles` also tells the highest primitive type, so a card offers only what the board knows. The format saved in flash does not change.
 
 ## Release 3.2: other four primitives
 

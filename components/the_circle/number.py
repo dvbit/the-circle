@@ -55,7 +55,7 @@ CONF_THRESHOLD1 = "threshold1"
 CONF_THRESHOLD2 = "threshold2"
 CONF_THRESHOLD_ENABLED = "threshold_enabled"
 
-# Schema for param numbers (0–1000 range, box mode)
+# Schema for param numbers (-360 to 1000: Rotate also turns anticlockwise)
 PARAM_SCHEMA = number.number_schema(ParamNumber).extend(
     cv.COMPONENT_SCHEMA
 )
@@ -119,7 +119,7 @@ async def to_code(config):
         if key in config:
             var = await number.new_number(
                 config[key],
-                min_value=0,
+                min_value=-360,
                 max_value=1000,
                 step=1,
             )

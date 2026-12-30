@@ -2,14 +2,12 @@
 // the counters the tests need. As on ESP32, make_preference() allocates an
 // object that is never freed and save() keeps a copy in RAM until sync().
 #pragma once
+#include "esphome/core/log.h"
 #include <cstdint>
 #include <cstring>
 #include <map>
 #include <vector>
 #define USE_PREFERENCE_KEY_LOOKUP
-#define ESP_LOGI(...)
-#define ESP_LOGW(...)
-#define ESP_LOGE(...)
 namespace esphome {
 struct Flash {
   std::map<uint32_t, std::vector<uint8_t>> stored, pending;
