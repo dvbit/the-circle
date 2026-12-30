@@ -44,7 +44,7 @@ CONF_ACTIVE_PROFILE = "active_profile"
 # Fixed option lists (set at compile time, stored in flash)
 PROFILE_OPTIONS = [f"Profile {i+1}" for i in range(10)]
 STRIP_OPTIONS = ["Inner Aura", "Outer Aura", "Inner Glow"]
-LAYER_OPTIONS = [f"Layer {i+1}" for i in range(6)]
+LAYER_OPTIONS = [f"Layer {i+1}" for i in range(10)]
 PRIMITIVE_TYPE_OPTIONS = [
     "None", "Dot", "Arc", "Trail", "Solid",
     "Gradient", "Segment", "Pulse", "Spin",

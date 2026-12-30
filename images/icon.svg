@@ -1,0 +1,6 @@
+<svg width="256" height="256" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="The Circle">
+<rect width="256" height="256" rx="56" fill="#121228"/>
+<g fill="none" stroke-width="18" stroke-linecap="round">
+<circle cx="128" cy="128" r="92" stroke="#2a2a48"/><circle cx="128" cy="128" r="56" stroke="#2a2a48"/>
+<path d="M128 36A92 92 0 1 1 48.300 174" stroke="#03a9f4"/><path d="M128 72A56 56 0 0 1 176.500 156" stroke="#ffb020"/>
+</g><circle cx="128" cy="128" r="12" fill="#fff"/></svg>

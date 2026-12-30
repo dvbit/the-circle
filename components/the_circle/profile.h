@@ -7,7 +7,7 @@
  *
  * Profiles are stored in flash for persistence across reboots.
  *
- * Ref: Requirement spec – "un profilo = fino a 6 primitive (layer) per strip"
+ * Ref: Requirement spec – "un profilo = fino a 10 primitive (layer) per strip" (6 until v2.2)
  */
 
 #pragma once
@@ -19,7 +19,7 @@ namespace esphome {
 namespace the_circle {
 
 static const int MAX_STRIPS = 3;
-static const int MAX_LAYERS_DEFAULT = 6;
+static const int MAX_LAYERS_DEFAULT = 10;
 static const int MAX_CONTROL_LAYERS = 4;  // buzzer, lux_gate, mmwave_gate, ha_presence_gate
 static const int MAX_PROFILES_DEFAULT = 10;
 static const int PROFILE_NAME_LEN = 16;
@@ -48,14 +48,14 @@ struct Layer {
 /**
  * Profile – named set of layers across all strips + control layers.
  *
- * Visual layers: layers[3 strips][6 layers] — painter's algorithm per strip.
+ * Visual layers: layers[3 strips][10 layers] — painter's algorithm per strip.
  * Control layers: control_layers[4] — profile-level gates and triggers.
  *   Slot 0: buzzer
  *   Slot 1: lux_gate
  *   Slot 2: mmwave_gate
  *   Slot 3: ha_presence_gate
  *
- * Ref: Spec – "4 layer aggiuntivi oltre i sei esistenti"
+ * Ref: Spec – "4 layer aggiuntivi" beside the visual ones
  */
 struct Profile {
   char name[PROFILE_NAME_LEN]{"Empty"};
@@ -68,7 +68,7 @@ struct Profile {
   /**
    * Set a visual layer on a specific strip.
    * @param strip_idx  0–2 (Inner Aura, Outer Aura, Inner Glow)
-   * @param layer_idx  0–5
+   * @param layer_idx  0–9
    * @param prim       Primitive pointer (ownership transferred to Profile)
    */
   void set_layer(int strip_idx, int layer_idx, Primitive *prim) {

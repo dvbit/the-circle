@@ -1,14 +1,18 @@
 # The Circle – ESPHome Composable LED Ring Component
 
+[Documentazione in italiano](README.it.md) · [Specification](docs/SPEC.md) · [Lovelace card](https://github.com/dvbit/the-circle-card)
+
+<p align="center"><img src="images/the-circle.svg" width="260" alt="Two LED rings showing a rainbow, a comet and a clock hand"></p>
+
 <p align="center"><em>17 composable primitives · 10 named profiles · runtime HA binding · 4 control layers</em></p>
 
 ## Overview
 
-The Circle is an ESPHome external component that turns 3 concentric circular LED strips into a composable notification and clock display system. Visual effects are built from **13 visual primitives** and **4 control primitives**, composed into **profiles** with up to 6 visual layers per strip + 4 profile-level control layers, and dynamically bound to Home Assistant entities at runtime — no recompilation needed.
+The Circle is an ESPHome external component that turns 3 concentric circular LED strips into a composable notification and clock display system. Visual effects are built from **13 visual primitives** and **4 control primitives**, composed into **profiles** with up to 10 visual layers per strip + 4 profile-level control layers, and dynamically bound to Home Assistant entities at runtime — no recompilation needed.
 
 ## Panoramica
 
-The Circle è un componente esterno ESPHome che trasforma 3 strip LED circolari concentriche in un sistema componibile di notifiche e orologio. Gli effetti visivi sono costruiti da **13 primitive visive** e **4 primitive di controllo**, composte in **profili** con fino a 6 layer visivi per strip + 4 control layer a livello di profilo, collegabili dinamicamente a entità Home Assistant a runtime — senza ricompilare.
+The Circle è un componente esterno ESPHome che trasforma 3 strip LED circolari concentriche in un sistema componibile di notifiche e orologio. Gli effetti visivi sono costruiti da **13 primitive visive** e **4 primitive di controllo**, composte in **profili** con fino a 10 layer visivi per strip + 4 control layer a livello di profilo, collegabili dinamicamente a entità Home Assistant a runtime — senza ricompilare.
 
 ---
 
@@ -54,7 +58,7 @@ external_components:
 ┌──────────────────────────────────────────────────┐
 │ TheCircleComponent (ESP32)                        │
 │  ├─ Profiles[10]                                  │
-│  │   ├─ Visual Layers[3 strips][6 layers]         │
+│  │   ├─ Visual Layers[3 strips][10 layers]        │
 │  │   │   └─ Primitive (dot/arc/trail/...)          │
 │  │   └─ Control Layers[4]                         │
 │  │       └─ buzzer / lux_gate / mmwave / ha_gate  │
@@ -792,7 +796,7 @@ the_circle:
     - light_id: o_a        # Strip 1: Outer Aura
     - light_id: i_g        # Strip 2: Inner Glow (optional)
   num_profiles: 10
-  layers_per_strip: 6
+  layers_per_strip: 10                # 1 to 10
   # Local sensor references for control primitives
   lux_sensor_id: illuminance          # BH1750 sensor id
   presence_distance_id: detection_distance  # LD2410 sensor id
@@ -840,12 +844,41 @@ api:
               root["data"] = id(circle).export_profile(profile);
 ```
 
-- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
+- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
 - `esphome.the_circle_get_profile` → `{"p":0,"n":"Clock","s":[{"i":0,"l":[{"i":0,"t":1,...}]}],"cl":[...]}` (`cl` = control layers)
 
 A strip that is not fitted reports 0 LEDs.
 
 The text sensor `profiles_list` holds only `{"active":1,"rev":12}`: it changes with every edit or profile switch, so a card knows when to read again. `profile_config` holds the whole profile if it fits, otherwise `{"p":1,"rev":12}`.
+
+---
+
+## Saving profiles (v3.0)
+
+`save_profiles` writes the profiles to flash in the background, one layer per frame, so the rings keep moving.
+
+- Only the layers that changed are written.
+- Profiles saved with 2.x are loaded unchanged.
+- The log says how many slots were written. If one cannot be saved, an error names its profile, strip and layer.
+- A normal restart or an update waits for the save to finish. If the power goes off in the middle, the layers not yet written keep their previous version.
+
+To watch the board, `the-circle.yaml` adds two sensors with the [debug component](https://esphome.io/components/debug/):
+
+```yaml
+debug:
+  update_interval: 30s
+
+sensor:
+  - platform: debug
+    free:
+      name: "Free Memory"
+    loop_time:
+      name: "Loop Time"
+```
+
+### Upgrading from 2.x
+
+Set `layers_per_strip: 10` and compile again. The card needs version 2.0 to show the new layers.
 
 ---
 
@@ -859,7 +892,9 @@ the-circle/
 ├── the-circle-minimal-test.yaml            # Hardware isolation test (strips only, no component)
 ├── ha_package_the_circle.yaml              # HA package (templates + presets)
 ├── hacs.json                               # HACS metadata
-├── images/                                 # Primitive illustrations
+├── images/                                 # Animations of the primitives
+├── docs/SPEC.md                            # Specification
+├── tests/                                  # Storage test, runs on a PC
 ├── translations/                           # Entity labels (en/it/fr/es/de)
 └── components/the_circle/
     ├── __init__.py                          # Component registration + codegen
@@ -868,7 +903,7 @@ the-circle/
     ├── text.py                              # Text entity platform
     ├── text_sensor.py                       # JSON export sensors
     ├── primitive.h                          # 17 primitive types
-    ├── profile.h                            # Profile (6 visual + 4 control layers)
+    ├── profile.h                            # Profile (10 visual + 4 control layers)
     ├── renderer.h                           # Painter's algorithm compositor
     ├── storage.h                            # Flash persistence (NVS)
     ├── ui_entities.h / .cpp                 # Web UI entity classes

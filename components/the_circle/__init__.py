@@ -5,7 +5,7 @@ Composable LED-ring notification system with HA entity binding.
 
 Architecture:
   - 3 concentric circular LED strips (Inner Aura, Outer Aura, Inner Glow)
-  - Up to 6 profiles, each with up to 6 layers (primitives) per strip
+  - Up to 10 profiles, each with up to 10 layers (primitives) per strip
   - Painter's algorithm compositing (last layer wins)
   - Runtime HA entity binding via CustomAPIDevice
 
@@ -61,7 +61,8 @@ CONFIG_SCHEMA = cv.Schema(
             cv.Length(min=1, max=3),
         ),
         cv.Optional(CONF_NUM_PROFILES, default=10): cv.int_range(min=1, max=10),
-        cv.Optional(CONF_LAYERS_PER_STRIP, default=6): cv.int_range(min=1, max=8),
+        # At most MAX_LAYERS_DEFAULT in profile.h, the room reserved in the code
+        cv.Optional(CONF_LAYERS_PER_STRIP, default=10): cv.int_range(min=1, max=10),
         # Optional local sensor references for control primitives
         cv.Optional(CONF_LUX_SENSOR_ID): cv.use_id(sensor.Sensor),
         cv.Optional(CONF_PRESENCE_DISTANCE_ID): cv.use_id(sensor.Sensor),

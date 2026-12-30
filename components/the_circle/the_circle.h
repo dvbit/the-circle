@@ -67,8 +67,9 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     }
   }
 
-  void set_num_profiles(int n) { this->num_profiles_ = n; }
-  void set_layers_per_strip(int n) { this->layers_per_strip_ = n; }
+  // Limited to the room reserved in profile.h, whatever the YAML asks for
+  void set_num_profiles(int n) { this->num_profiles_ = clamp(n, 1, MAX_PROFILES_DEFAULT); }
+  void set_layers_per_strip(int n) { this->layers_per_strip_ = clamp(n, 1, MAX_LAYERS_DEFAULT); }
 
   // ── JSON export text sensors (set from codegen) ────────────────────────
   void set_profiles_list_sensor(text_sensor::TextSensor *s) { this->profiles_list_sensor_ = s; }
@@ -90,7 +91,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   // an action response instead of a text sensor state.
   // Ref: https://esphome.io/components/api/ (api.respond)
 
-  /// {"active":0,"count":10,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}
+  /// {"active":0,"count":10,"layers":10,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}
   std::string export_profiles_list() { return this->serialize_profiles_list_(); }
 
   /// Full configuration of one profile; empty string if the index is invalid.
@@ -241,7 +242,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     // ── Load saved profiles from flash ────────────────────────────────────
     // Ref: F5 – profiles survive reboot via NVS preferences
     int restored_profile = 0;
-    if (load_from_flash(this->profiles_, this->num_profiles_, restored_profile)) {
+    if (this->storage_.load(this->profiles_, this->num_profiles_, restored_profile)) {
       this->current_profile_ = restored_profile;
       ESP_LOGI("the_circle", "Restored active profile: %d", restored_profile);
 
@@ -270,6 +271,9 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     // Throttle rendering to ~60fps (16ms)
     if (now - this->last_render_ms_ < 16) return;
     this->last_render_ms_ = now;
+
+    // ── Continue a requested save, one slot per frame ────────────────
+    this->storage_.step(this->profiles_, this->num_profiles_, this->current_profile_);
 
     Profile &active = this->profiles_[this->current_profile_];
 
@@ -300,7 +304,15 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     }
   }
 
+  /// A restart must not cut a save short.
+  /// Ref: esphome/core/component.h (on_safe_shutdown)
+  void on_safe_shutdown() override {
+    this->storage_.finish(this->profiles_, this->num_profiles_, this->current_profile_);
+  }
+
  private:
+  ProfileStorage storage_;
+
   // ── Strip references ───────────────────────────────────────────────────
   light::LightState *light_states_[MAX_STRIPS]{nullptr, nullptr, nullptr};
   light::AddressableLight *lights_[MAX_STRIPS]{nullptr, nullptr, nullptr};
@@ -718,12 +730,12 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   }
 
   /**
-   * Save all profiles to flash.
+   * Save all profiles to flash, a slot at a time from loop().
    * Ref: service the_circle.save_profiles
    * Ref: F5 – NVS persistence via storage.h
    */
   void on_save_profiles() {
-    save_to_flash(this->profiles_, this->num_profiles_, this->current_profile_);
+    this->storage_.start_save();
   }
 
   /**
@@ -863,7 +875,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
   /**
    * Re-subscribe to all HA entities found in loaded profiles.
-   * Called after load_from_flash() to restore dynamic bindings.
+   * Called after loading to restore dynamic bindings.
    *
    * Scans all profiles/strips/layers for ha_bound primitives and
    * creates coordinate-based bindings + HA subscriptions.
@@ -1147,6 +1159,8 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     json += std::to_string(this->current_profile_);
     json += ",\"count\":";
     json += std::to_string(this->num_profiles_);
+    json += ",\"layers\":";  // per strip, since v3.0
+    json += std::to_string(this->layers_per_strip_);
     json += ",\"leds\":[";
     for (int s = 0; s < MAX_STRIPS; s++) {
       if (s > 0) json += ",";

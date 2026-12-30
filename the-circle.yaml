@@ -21,7 +21,7 @@ esphome:
   # Ref: https://esphome.io/components/esphome/ (project: name/version)
   project:
     name: "dvbit.the-circle"
-    version: "2.2"
+    version: "3.0"
   # From a cold start the LD2410 is not ready when the ESP32 first queries it:
   # read its parameters again a few seconds later.
   on_boot:
@@ -214,7 +214,7 @@ the_circle:
     - light_id: i_a    # Strip 0: Inner Aura, 263 LEDs
     - light_id: o_a    # Strip 1: Outer Aura, 133 LEDs
   num_profiles: 10
-  layers_per_strip: 6
+  layers_per_strip: 10  # 1 to 10
   # Local sensor references for control primitives
   lux_sensor_id: illuminance
   presence_distance_id: detection_distance
@@ -421,7 +421,17 @@ binary_sensor:
   - platform: status
     name: Status
 
+# ── Diagnostics: free memory and loop time ────────────────────────────────
+# Ref: https://esphome.io/components/debug/
+debug:
+  update_interval: 30s
+
 sensor:
+  - platform: debug
+    free:
+      name: "Free Memory"
+    loop_time:
+      name: "Loop Time"
   # ── Environment ───────────────────────────────────────────────────────
   - platform: bh1750
     name: "Illuminance"

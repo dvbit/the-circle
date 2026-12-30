@@ -8,7 +8,7 @@
  * Storage layout:
  *   - 1 preference for global state (current_profile, version)
  *   - 1 preference per profile name
- *   - 1 preference per profile/strip/layer = 10×3×6 = 180 slots
+ *   - 1 preference per profile/strip/layer = 10×3×10 = 300 slots
  *   - 1 preference per profile/control slot = 10×4 = 40 slots (since v2.2)
  *
  * Each layer is serialized into a LayerData POD struct (~140 bytes), used for
@@ -52,7 +52,7 @@ static const uint32_t STORAGE_HASH_BASE = 0x7C9E3A1D;
 struct GlobalData {
   uint8_t version{STORAGE_VERSION};
   uint8_t current_profile{0};
-  uint8_t num_profiles{6};
+  uint8_t num_profiles{10};
   uint8_t reserved[5]{0};  // padding for future use
 } __attribute__((packed));
 
@@ -117,7 +117,8 @@ struct ProfileNameData {
  * @param data   Destination POD struct
  */
 inline void primitive_to_layer_data(const Primitive *prim, LayerData &data) {
-  memset(&data, 0, sizeof(LayerData));
+  // Clear the padding too: the checksum that skips unchanged slots reads every byte
+  memset(static_cast<void *>(&data), 0, sizeof(LayerData));
 
   if (!prim) {
     data.type = PRIM_NONE;
@@ -215,28 +216,39 @@ inline Primitive *layer_data_to_primitive(const LayerData &data) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Storage manager
+// Storage slots
 // ═══════════════════════════════════════════════════════════════════════════
 
 /**
- * Compute a unique NVS hash for a specific slot.
- * Each slot (global, profile name, layer) gets a unique hash derived
- * from STORAGE_HASH_BASE + an offset.
+ * Compute a unique NVS key for a specific slot, as an offset from
+ * STORAGE_HASH_BASE.
  *
  * Layout:
- *   hash+0             = GlobalData
- *   hash+1..10          = ProfileNameData[0..9]
- *   hash+100+p*18+s*6+l = LayerData[profile][strip][layer]   (100..279)
- *   hash+400+p*4+c      = LayerData[profile][control slot]   (400..439)
+ *   +0                   = GlobalData
+ *   +1..10               = ProfileNameData[0..9]
+ *   +100+p*18+s*6+l      = LayerData, layers 1-6    (100..279, same as v2.x)
+ *   +400+p*4+c           = LayerData, control slot  (400..439, same as v2.2)
+ *   +500+p*12+s*4+(l-6)  = LayerData, layers 7-10   (500..619, since v3.0)
  *
- * This ensures no collisions with other ESPHome components.
+ * The first two ranges must never move: they hold the profiles saved by the
+ * previous versions. New layers get new keys instead.
  */
 inline uint32_t storage_hash(int offset) {
   return STORAGE_HASH_BASE + (uint32_t)offset;
 }
 
+// Layers stored in the original key range
+static const int LEGACY_LAYERS = 6;
+// Room for layers in the second range; 6 + 4 = 10
+static const int EXTRA_LAYERS = 4;
+static_assert(MAX_LAYERS_DEFAULT <= LEGACY_LAYERS + EXTRA_LAYERS,
+              "More layers need a new key range in layer_hash()");
+
 inline uint32_t layer_hash(int profile, int strip, int layer) {
-  return storage_hash(100 + profile * 18 + strip * 6 + layer);
+  if (layer < LEGACY_LAYERS)
+    return storage_hash(100 + profile * 18 + strip * LEGACY_LAYERS + layer);
+  return storage_hash(500 + profile * MAX_STRIPS * EXTRA_LAYERS + strip * EXTRA_LAYERS +
+                      (layer - LEGACY_LAYERS));
 }
 
 // Control layers (buzzer, lux, mmWave and HA presence gates) of a profile
@@ -245,152 +257,239 @@ inline uint32_t control_layer_hash(int profile, int slot) {
 }
 
 /**
- * Save all profiles to flash.
- *
- * @param profiles      Array of profiles
- * @param num_profiles  Number of profiles to save
- * @param current_profile  Currently active profile index
+ * Read one slot, without leaving anything allocated.
+ * make_preference() allocates an object that is never freed, so it is only the
+ * fallback for platforms without the lookup by key.
+ * Ref: esphome/core/preference_backend.h (PreferencesKeyLookupContract)
  */
-inline void save_to_flash(Profile *profiles, int num_profiles, int current_profile) {
-  ESP_LOGI("the_circle", "Saving profiles to flash...");
-
-  // Save global state
-  GlobalData gd;
-  gd.version = STORAGE_VERSION;
-  gd.current_profile = (uint8_t)current_profile;
-  gd.num_profiles = (uint8_t)num_profiles;
-
-  auto global_pref = global_preferences->make_preference<GlobalData>(storage_hash(0));
-  global_pref.save(&gd);
-
-  // Save profile names
-  for (int p = 0; p < num_profiles; p++) {
-    ProfileNameData pnd;
-    strncpy(pnd.name, profiles[p].name, PROFILE_NAME_LEN - 1);
-    pnd.name[PROFILE_NAME_LEN - 1] = '\0';
-
-    auto name_pref = global_preferences->make_preference<ProfileNameData>(storage_hash(1 + p));
-    name_pref.save(&pnd);
-  }
-
-  // Save each layer
-  int saved = 0;
-  for (int p = 0; p < num_profiles; p++) {
-    for (int s = 0; s < MAX_STRIPS; s++) {
-      for (int l = 0; l < MAX_LAYERS_DEFAULT; l++) {
-        LayerData ld;
-        auto &ly = profiles[p].layers[s][l];
-        primitive_to_layer_data(ly.primitive, ld);
-
-        auto layer_pref = global_preferences->make_preference<LayerData>(layer_hash(p, s, l));
-        layer_pref.save(&ld);
-
-        if (ld.enabled) saved++;
-      }
-    }
-  }
-
-  // Save each control layer. Empty slots are written too, so that a cleared
-  // rule does not come back after a restart.
-  int saved_control = 0;
-  for (int p = 0; p < num_profiles; p++) {
-    for (int c = 0; c < MAX_CONTROL_LAYERS; c++) {
-      LayerData ld;
-      primitive_to_layer_data(profiles[p].control_layers[c].primitive, ld);
-
-      auto control_pref =
-          global_preferences->make_preference<LayerData>(control_layer_hash(p, c));
-      control_pref.save(&ld);
-
-      if (ld.enabled) saved_control++;
-    }
-  }
-
-  ESP_LOGI("the_circle", "Saved %d active layers and %d control layers to flash",
-           saved, saved_control);
+template<typename T> inline bool load_slot(uint32_t key, T &data) {
+#ifdef USE_PREFERENCE_KEY_LOOKUP
+  return global_preferences->load_from_key(key, reinterpret_cast<uint8_t *>(&data), sizeof(T));
+#else
+  return global_preferences->make_preference<T>(key).load(&data);
+#endif
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// Storage manager
+// ═══════════════════════════════════════════════════════════════════════════
+
 /**
- * Load all profiles from flash.
+ * Loads the profiles at start-up and saves them in small steps.
  *
- * @param profiles       Array of profiles to populate
- * @param num_profiles   Number of profiles to load
- * @param current_profile  Output: restored active profile index
- * @return true if valid data was found, false if flash was empty/corrupt
- *
- * On failure, profiles are left in their default state.
+ * Until v2.2 a save queued every slot in RAM (about 36 KB) and wrote them all
+ * in one go, which stopped the rings for about half a second; each save also
+ * allocated objects that were never freed. Now:
+ *   - start_save() only requests a save;
+ *   - step(), called once per frame, writes at most one slot to flash;
+ *   - a slot whose content has not changed since the last load or save is
+ *     skipped, using a 32-bit checksum per slot;
+ *   - the preference object of a slot is created once and reused.
  */
-inline bool load_from_flash(Profile *profiles, int num_profiles, int &current_profile) {
-  ESP_LOGI("the_circle", "Loading profiles from flash...");
+class ProfileStorage {
+ public:
+  /**
+   * Load all profiles from flash.
+   * @return true if valid data was found; otherwise the profiles are untouched
+   */
+  bool load(Profile *profiles, int num_profiles, int &current_profile) {
+    ESP_LOGI("the_circle", "Loading profiles from flash...");
+    this->reset_checksums_();
 
-  // Load global state
-  GlobalData gd;
-  auto global_pref = global_preferences->make_preference<GlobalData>(storage_hash(0));
-  if (!global_pref.load(&gd)) {
-    ESP_LOGW("the_circle", "No saved data found in flash");
-    return false;
-  }
+    GlobalData gd;
+    if (!load_slot(storage_hash(0), gd)) {
+      ESP_LOGW("the_circle", "No saved data found in flash");
+      return false;
+    }
+    if (gd.version != STORAGE_VERSION) {
+      ESP_LOGW("the_circle", "Flash data version mismatch: got %d, expected %d",
+               gd.version, STORAGE_VERSION);
+      return false;
+    }
+    this->checksums_[0] = checksum_(&gd, sizeof(gd));
+    // A profile that no longer exists must not become the active one
+    current_profile = gd.current_profile < num_profiles ? gd.current_profile : 0;
 
-  // Version check
-  if (gd.version != STORAGE_VERSION) {
-    ESP_LOGW("the_circle", "Flash data version mismatch: got %d, expected %d",
-             gd.version, STORAGE_VERSION);
-    return false;
-  }
-
-  current_profile = gd.current_profile;
-
-  // Load profile names
-  for (int p = 0; p < num_profiles; p++) {
-    ProfileNameData pnd;
-    auto name_pref = global_preferences->make_preference<ProfileNameData>(storage_hash(1 + p));
-    if (name_pref.load(&pnd)) {
+    for (int p = 0; p < num_profiles; p++) {
+      ProfileNameData pnd;
+      if (!load_slot(storage_hash(1 + p), pnd)) continue;
       profiles[p].set_name(pnd.name);
+      this->checksums_[FIRST_NAME + p] = checksum_(&pnd, sizeof(pnd));
     }
-  }
 
-  // Load layers
-  int loaded = 0;
-  for (int p = 0; p < num_profiles; p++) {
-    for (int s = 0; s < MAX_STRIPS; s++) {
-      for (int l = 0; l < MAX_LAYERS_DEFAULT; l++) {
-        LayerData ld;
-        auto layer_pref = global_preferences->make_preference<LayerData>(layer_hash(p, s, l));
-        if (layer_pref.load(&ld)) {
-          Primitive *prim = layer_data_to_primitive(ld);
-          if (prim) {
-            profiles[p].set_layer(s, l, prim);
-            loaded++;
-          }
-        }
-      }
-    }
-  }
+    int loaded = 0;
+    int loaded_control = 0;
+    for (int slot = FIRST_LAYER; slot < NUM_SLOTS; slot++) {
+      const SlotRef ref = locate_(slot);
+      if (ref.profile >= num_profiles) continue;
 
-  // Load control layers (absent in data saved before v2.2: slots stay empty)
-  int loaded_control = 0;
-  for (int p = 0; p < num_profiles; p++) {
-    for (int c = 0; c < MAX_CONTROL_LAYERS; c++) {
       LayerData ld;
-      auto control_pref =
-          global_preferences->make_preference<LayerData>(control_layer_hash(p, c));
-      if (!control_pref.load(&ld)) continue;
+      if (!load_slot(ref.key, ld)) continue;  // never saved: the slot stays empty
+      this->checksums_[slot] = checksum_(&ld, sizeof(ld));
 
       Primitive *prim = layer_data_to_primitive(ld);
       if (!prim) continue;
-      if (!prim->is_control()) {  // never run a visual primitive as a rule
+      // Never run a visual primitive as a rule, or a rule as a visual layer
+      if (prim->is_control() != (ref.strip < 0)) {
+        ESP_LOGW("the_circle", "Ignored type %d saved in P%d S%d L%d",
+                 (int) ld.type, ref.profile, ref.strip, ref.layer);
         delete prim;
         continue;
       }
-      profiles[p].set_control_layer(c, prim);
-      loaded_control++;
+      if (ref.strip < 0) {
+        profiles[ref.profile].set_control_layer(ref.layer, prim);
+        loaded_control++;
+      } else {
+        profiles[ref.profile].set_layer(ref.strip, ref.layer, prim);
+        loaded++;
+      }
+    }
+
+    ESP_LOGI("the_circle", "Loaded %d active layers and %d control layers from flash",
+             loaded, loaded_control);
+    return true;
+  }
+
+  /// Request a save. A request made during a save starts it again from the first slot.
+  void start_save() {
+    ESP_LOGI("the_circle", "Saving profiles to flash...");
+    this->cursor_ = 0;
+    this->written_ = 0;
+    this->failed_ = 0;
+  }
+
+  bool is_saving() const { return this->cursor_ < NUM_SLOTS; }
+
+  /**
+   * Continue a requested save: look at a few slots and write at most one.
+   * Call it once per frame.
+   */
+  void step(const Profile *profiles, int num_profiles, int current_profile) {
+    if (!this->is_saving()) return;
+    for (int i = 0; i < CHECKS_PER_STEP && this->is_saving(); i++) {
+      if (this->save_slot_(this->cursor_++, profiles, num_profiles, current_profile)) break;
+    }
+    if (this->is_saving()) return;
+
+    if (this->failed_ > 0) {
+      ESP_LOGE("the_circle", "Save finished with errors: %d written, %d failed",
+               this->written_, this->failed_);
+    } else {
+      ESP_LOGI("the_circle", "Save finished: %d written, the others had not changed",
+               this->written_);
     }
   }
 
-  ESP_LOGI("the_circle", "Loaded %d active layers and %d control layers from flash",
-           loaded, loaded_control);
-  return true;
-}
+  /// Finish a pending save now, before a restart.
+  void finish(const Profile *profiles, int num_profiles, int current_profile) {
+    while (this->is_saving()) this->step(profiles, num_profiles, current_profile);
+  }
+
+ private:
+  // Slot order: global state, names, visual layers, control layers
+  static const int FIRST_NAME = 1;
+  static const int FIRST_LAYER = FIRST_NAME + MAX_PROFILES_DEFAULT;
+  static const int FIRST_CONTROL =
+      FIRST_LAYER + MAX_PROFILES_DEFAULT * MAX_STRIPS * MAX_LAYERS_DEFAULT;
+  static const int NUM_SLOTS = FIRST_CONTROL + MAX_PROFILES_DEFAULT * MAX_CONTROL_LAYERS;
+  static const int CHECKS_PER_STEP = 16;
+
+  // Position of a layer slot; strip -1 = control layer
+  struct SlotRef {
+    int profile;
+    int strip;
+    int layer;
+    uint32_t key;
+  };
+
+  static SlotRef locate_(int slot) {
+    if (slot >= FIRST_CONTROL) {
+      const int n = slot - FIRST_CONTROL;
+      const int p = n / MAX_CONTROL_LAYERS, c = n % MAX_CONTROL_LAYERS;
+      return {p, -1, c, control_layer_hash(p, c)};
+    }
+    const int n = slot - FIRST_LAYER;
+    const int l = n % MAX_LAYERS_DEFAULT;
+    const int s = (n / MAX_LAYERS_DEFAULT) % MAX_STRIPS;
+    const int p = n / (MAX_LAYERS_DEFAULT * MAX_STRIPS);
+    return {p, s, l, layer_hash(p, s, l)};
+  }
+
+  // FNV-1a, 32 bit
+  static uint32_t checksum_(const void *data, size_t len) {
+    const uint8_t *bytes = static_cast<const uint8_t *>(data);
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < len; i++) hash = (hash ^ bytes[i]) * 16777619u;
+    return hash;
+  }
+
+  // Before loading: names and global state unknown, layers empty. An empty
+  // layer that was never saved therefore needs no write.
+  void reset_checksums_() {
+    LayerData empty;
+    primitive_to_layer_data(nullptr, empty);
+    const uint32_t empty_layer = checksum_(&empty, sizeof(empty));
+    for (int i = 0; i < NUM_SLOTS; i++)
+      this->checksums_[i] = i < FIRST_LAYER ? 0 : empty_layer;
+  }
+
+  /// Write a slot if its content changed. Returns true if the flash was used.
+  template<typename T> bool write_(int slot, uint32_t key, const T &data) {
+    const uint32_t checksum = checksum_(&data, sizeof(T));
+    if (checksum == this->checksums_[slot]) return false;
+
+    if (!this->created_[slot]) {
+      this->prefs_[slot] = global_preferences->make_preference<T>(key);
+      this->created_[slot] = true;
+    }
+    // sync() writes this slot only and frees its copy in RAM
+    if (this->prefs_[slot].save(&data) && this->prefs_[slot].sync()) {
+      this->checksums_[slot] = checksum;
+      this->written_++;
+    } else {
+      this->failed_++;
+      if (slot < FIRST_LAYER) {
+        ESP_LOGE("the_circle", "Cannot save %s", slot == 0 ? "the active profile" : "a profile name");
+      } else {
+        const SlotRef ref = locate_(slot);
+        ESP_LOGE("the_circle", "Cannot save P%d S%d L%d", ref.profile, ref.strip, ref.layer);
+      }
+    }
+    return true;
+  }
+
+  bool save_slot_(int slot, const Profile *profiles, int num_profiles, int current_profile) {
+    if (slot == 0) {
+      GlobalData gd;
+      gd.current_profile = (uint8_t) current_profile;
+      gd.num_profiles = (uint8_t) num_profiles;
+      return this->write_(slot, storage_hash(0), gd);
+    }
+    if (slot < FIRST_LAYER) {
+      const int p = slot - FIRST_NAME;
+      if (p >= num_profiles) return false;
+      ProfileNameData pnd;
+      strncpy(pnd.name, profiles[p].name, PROFILE_NAME_LEN - 1);
+      return this->write_(slot, storage_hash(1 + p), pnd);
+    }
+    const SlotRef ref = locate_(slot);
+    if (ref.profile >= num_profiles) return false;
+    const Profile &profile = profiles[ref.profile];
+    // Empty slots count too: a cleared layer must not come back after a restart
+    LayerData ld;
+    primitive_to_layer_data(ref.strip < 0 ? profile.control_layers[ref.layer].primitive
+                                          : profile.layers[ref.strip][ref.layer].primitive,
+                            ld);
+    return this->write_(slot, ref.key, ld);
+  }
+
+  int cursor_{NUM_SLOTS};  // next slot to look at; NUM_SLOTS = no save running
+  int written_{0};
+  int failed_{0};
+  uint32_t checksums_[NUM_SLOTS]{};       // content of each slot in flash
+  ESPPreferenceObject prefs_[NUM_SLOTS];  // created at the first write of a slot
+  bool created_[NUM_SLOTS]{};
+};
 
 }  // namespace the_circle
 }  // namespace esphome

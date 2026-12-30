@@ -1,0 +1,199 @@
+# The Circle 3.x: new primitives and 10 layers
+
+Specification, 30 December 2026
+
+The Circle gets eight new primitives and 10 layers per ring, in three releases. Release 3.0 first fixes how profiles are saved, because extra layers make that problem bigger.
+
+The work starts from firmware 2.2 and The Circle Card 1.2. The component stays generic.
+
+## Releases
+
+| Release | Component | Card |
+| --- | --- | --- |
+| 3.0 | Saving fix, 10 layers, free-memory and loop-time sensors | 2.0: 10 layers |
+| 3.1 | When, Mask, Rotate, Ticks | 2.1: the four new types |
+| 3.2 | Repeat, Wave, Countdown, Series | 2.2: the four new types |
+
+Each release is compiled, reviewed and installed only after approval.
+
+## Rules for all primitives
+
+- The last layer still wins and colours are never blended. Mask, Rotate, Repeat and Wave move, hide or dim what the layers below have drawn. Layers above them are not affected.
+- Every new primitive fits the existing layer action: four parameters, one entity with its minimum and maximum, one intensity.
+- The existing 17 types keep their numbers and behaviour. The new ones take 18 to 25.
+- 0° is 12 o’clock and angles run clockwise.
+- An entity that is `unavailable` or `unknown` never triggers anything and never draws anything.
+- Out-of-range parameters are limited to the nearest valid value and logged as a warning.
+
+## Release 3.0: saving and layers
+
+1. Each ring has 10 layers per profile. The number of profiles (10) and of control layers (4) does not change.
+2. Profiles saved with 2.2 load unchanged. Layers 1 to 6 keep their storage slots and layers 7 to 10 get new ones.
+3. Saving no longer queues every layer in memory at once, and skips layers that have not changed.
+4. Repeated saves no longer lose memory.
+5. `layers_per_strip` accepts 1 to 10 and can no longer exceed the space reserved in the code.
+6. The [ESPHome debug component](https://esphome.io/components/debug/) adds two diagnostic sensors: free memory and loop time.
+7. The LED data rate stays at 1 MHz. The loop time measured with 10 layers decides whether to test a faster one.
+
+## Release 3.1: first four primitives
+
+### When (18)
+
+Shows the next layers only while a condition is true, or for a set time after it becomes true.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Parameter 0: layers controlled | 1 to 9, counting empty ones | 1 |
+| Parameter 1: condition | 0 on, 1 off, 2 above, 3 below, 4 any change | 0 |
+| Parameter 2: threshold | Any number, for above and below | 0 |
+| Parameter 3: seconds | 0 = as long as the condition is true | 0 |
+| Entity | Required | None |
+
+- With a time set, the layers stay visible for the whole time even if the entity goes back. A new trigger restarts the time.
+- “Any change” is for doorbells and other event entities. It needs a time, and uses 10 seconds if none is given.
+- The first value received after a restart never starts a timed alert.
+- The time keeps running if the profile is changed meanwhile.
+
+### Mask (19)
+
+Keeps an arc of what is below and turns off the rest.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Parameter 0: start angle | 0 to 360 | 0 |
+| Parameter 1: end angle | 0 to 360 | 360 |
+| Parameter 2: mode | 0 keep the arc, 1 turn off the arc | 0 |
+| Entity | Optional, sets the arc length from the start angle | None |
+
+An entity at its minimum leaves no arc. At its maximum the arc is the full ring.
+
+### Rotate (20)
+
+Turns everything below it.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Parameter 0: fixed angle | -360 to 360 | 0 |
+| Parameter 1: speed | -60 to 60 turns per minute, negative is anticlockwise | 0 |
+| Entity | Optional, adds 0 to 360° | None |
+
+### Ticks (21)
+
+Draws evenly spaced marks, starting at 12 o’clock.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Parameter 0: marks | 1 to 60 | 12 |
+| Parameter 1: larger mark every | 0 to 60, 0 = none | 3 |
+| Parameter 2: size of normal marks | 0 to 10 extra LEDs on each side | 0 |
+| Parameter 3: size of larger marks | 0 to 10 extra LEDs on each side | 1 |
+| Colour 1 and colour 2 | Normal marks and larger marks | White; colour 2 follows colour 1 if black |
+
+## Release 3.2: other four primitives
+
+### Repeat (22)
+
+Repeats what is below around the ring.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Parameter 0: copies | 2 to 12 | 2 |
+| Parameter 1: mode | 0 whole drawing, 1 first slice, 2 first slice mirrored | 0 |
+
+Mode 0 overlays turned copies of the whole ring, so a comet becomes several comets that are always visible. Modes 1 and 2 use only the slice that starts at 12 o’clock.
+
+### Wave (23)
+
+Changes the brightness of everything below it.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Parameter 0: mode | 0 breathe, 1 blink, 2 follow the entity | 0 |
+| Parameter 1: cycles per minute | 1 to 300 | 30 |
+| Parameter 2: minimum brightness | 0 to 1 | 0.1 |
+| Parameter 3: maximum brightness | 0 to 1 | 1 |
+| Entity | Required for mode 2 | None |
+
+### Countdown (24)
+
+Draws a ring that empties over a set time, measured by the board.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Parameter 0: seconds | 1 to 86400 | 60 |
+| Parameter 1: start angle | 0 to 360 | 0 |
+| Parameter 2: direction | 0 clockwise, 1 anticlockwise | 0 |
+| Entity | Required: on starts it, off cancels it | None |
+| Thresholds | Optional, colour by percentage left | Off |
+
+It keeps running if the profile is changed. A restart of the board cancels it.
+
+### Series (25)
+
+Colours equal sectors from a list of numbers in one entity, such as `0.12,0.15,0.31`.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| Parameter 0: sectors | 0 = as many as the values, or 2 to 48 | 0 |
+| Parameter 1: start angle | 0 to 360 | 0 |
+| Entity | Required, comma-separated numbers | None |
+| Thresholds | Two limits and three colours | Green, yellow, red |
+
+Home Assistant limits a state to 255 characters. A missing or invalid value leaves its sector as drawn below.
+
+## Example setups
+
+| Setup | Layers, bottom to top |
+| --- | --- |
+| Finger-shadow clock | Hour dot, minute dot, Rotate 180° |
+| Doorbell over the clock | Ticks, three hands, When (any change, 10 s, 1 layer), Strobe |
+| Rainbow oven progress | Rainbow, Mask bound to the oven progress |
+| Three chasing comets | Comet, Repeat 3 |
+| Kitchen timer | Ticks, Countdown bound to a helper |
+| Energy prices of the day | Series with 24 values, dot bound to the hour from 0 to 24 |
+
+## Card and web page
+
+- The card shows 10 layers and names each parameter, with a menu where the values are fixed choices.
+- It adds fields for colour 2, thresholds and entity to the types that use them.
+- The preview draws the new types. When is shown as active while it is being edited.
+- The ESPHome web page offers 10 layers and the new types.
+- Texts are in English, French, Italian, Spanish and German.
+
+## Animations
+
+- Every primitive has a short looping animation that shows what it does.
+- The card shows them where a primitive is chosen, with a one-line description. It shows a still picture when the device asks for reduced motion.
+- The README files on GitHub show the same animations, for the card and for the component.
+- The format is animated SVG: sharp at any size, and small enough to be drawn by the card itself.
+- Release 3.0 covers the 17 existing primitives. The eight new ones get theirs with 3.1 and 3.2.
+
+## Logs
+
+| Level | What is logged |
+| --- | --- |
+| Error | A save that failed, with the layer concerned |
+| Warning | Corrected parameters, missing entity, unreadable Series values |
+| Info | Layer configured, profiles saved with the number of layers written |
+| Debug | When starts and ends, Countdown starts, ends or is cancelled |
+
+## Delivery
+
+- Commented code with references to this specification and to the official documentation.
+- Component on GitHub in `dvbit/the-circle`, card in a format HACS can install from `dvbit/the-circle-card`.
+- README in English and Italian with the examples above, an icon for each primitive, and this specification in the repository.
+- Commit messages that list the changes.
+
+## Acceptance tests
+
+1. All profiles saved with 2.2 are identical after installing 3.0 and restarting.
+2. A profile with 10 layers on both rings survives a restart.
+3. After 20 saves in a row, free memory returns to within 2 KB of its starting value.
+4. The clock and the finger-shadow profile look the same as before.
+5. Every setup in the examples table works on The Circle.
+6. The loop time with 10 layers per ring is measured and reported.
+
+## Not included
+
+- Colour blending, general brightness and more than 10 profiles.
+- Changes to the existing profiles, the automations or the radar.

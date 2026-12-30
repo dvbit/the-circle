@@ -9,9 +9,9 @@
  *
  * Entities registered:
  *   Navigation:
- *     - select: Edit Profile  (1–6)
+ *     - select: Edit Profile  (1–10)
  *     - select: Edit Strip    (Inner Aura / Outer Aura / Inner Glow)
- *     - select: Edit Layer    (1–6)
+ *     - select: Edit Layer    (1–10)
  *
  *   Editing:
  *     - select: Primitive Type (none/dot/arc/trail/solid/gradient/segment/...)
