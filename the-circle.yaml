@@ -61,7 +61,7 @@ web_server:
 
 ota:
   - platform: esphome
-    password: "toorapi"
+    password: !secret the_circle_ota_password
 
 # ── API – must enable custom_services and homeassistant_states ────────────
 # Ref: https://esphome.io/components/api/
@@ -69,7 +69,7 @@ ota:
 # homeassistant_states: allows subscribe_homeassistant_state() from C++
 api:
   encryption:
-    key: "fpH+HCqYyRJ7D14B3IEmKf9YrDrzIEhtMQ9ppbu6N14="
+    key: !secret the_circle_api_key
   custom_services: true
   homeassistant_states: true
 
