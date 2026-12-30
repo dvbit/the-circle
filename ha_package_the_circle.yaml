@@ -4,7 +4,10 @@
 # Place this file in your HA config/packages/ directory.
 # It provides:
 #   1. Template sensors for clock angles (hour/min/sec → 0-360°)
-#   2. Scripts to configure preset profiles via ESPHome services
+#   2. script.the_circle_load_profile: a whole profile from a short description
+#   3. Scripts to configure preset profiles via ESPHome services
+#
+# If your board is not called the_circle, replace "esphome.the_circle_" below.
 #
 # Ref: HA packages documentation
 #   https://www.home-assistant.io/docs/configuration/packages/
@@ -51,9 +54,272 @@ template:
 # Primitive type IDs:
 #   0=none, 1=dot, 2=arc, 3=trail, 4=solid, 5=gradient,
 #   6=segment, 7=pulse, 8=spin, 9=rainbow, 10=strobe,
-#   11=sparkle, 12=comet, 13=threshold
+#   11=sparkle, 12=comet, 13=threshold, 18=when, 19=mask, 20=rotate,
+#   21=ticks, 22=repeat, 23=wave, 24=countdown, 25=series
 
 script:
+  # ════════════════════════════════════════════════════════════════════════
+  # Load a whole profile from one compact description
+  # Ref: docs/SPEC.md, "Profiles in YAML"; examples in README.md
+  #
+  # It replaces the profile: layers and rules not listed are cleared. The Inner
+  # Glow changes only if `glow` is given.
+  #
+  #   profile   0-9 (0 is the first one, "Profile 1")
+  #   name      up to 15 characters; left as it is if missing
+  #   inner     list of layers, first to last, at most 10: Inner Aura
+  #   outer     the same for the Outer Aura
+  #   glow      the same for the Inner Glow
+  #   rules     buzzer: {sound, entity}, max_lux, max_distance (cm), presence
+  #   show      make it the active profile (default: true)
+  #   save      write the profiles to flash (default: false)
+  #
+  # Keys of a layer; only `type` is required:
+  #   type          name of the primitive, such as dot or trail
+  #   color         [red, green, blue], default white; or colors: a list of up to 4
+  #   params        its parameters, in the order of the README; missing ones are 0
+  #   entity        the entity that drives it
+  #   range         values of the entity for 0° and 360°, default [0, 100]
+  #   limits        two values: the colour changes there (colour by value)
+  #   limit_colors  low, middle, high; default green, yellow, red
+  #   brightness    0-255, default 255
+  # ════════════════════════════════════════════════════════════════════════
+  the_circle_load_profile:
+    alias: "The Circle – Load Profile"
+    description: "Replace a whole profile with the layers and rules given here"
+    icon: mdi:circle-multiple-outline
+    mode: queued
+    fields:
+      profile:
+        name: Profile
+        description: "0 is the first profile"
+        required: true
+        example: 3
+        selector:
+          number:
+            min: 0
+            max: 9
+            mode: box
+      name:
+        name: Name
+        description: "Up to 15 characters"
+        example: "Clock"
+        selector:
+          text:
+      inner:
+        name: Inner Aura
+        description: "Layers, first to last"
+        example: '[{"type": "solid", "color": [255, 140, 40], "brightness": 60}]'
+        selector:
+          object:
+      outer:
+        name: Outer Aura
+        description: "Layers, first to last"
+        selector:
+          object:
+      glow:
+        name: Inner Glow
+        description: "Layers, first to last"
+        selector:
+          object:
+      rules:
+        name: Rules
+        description: "buzzer, max_lux, max_distance, presence"
+        example: '{"max_lux": 200}'
+        selector:
+          object:
+      show:
+        name: Show it now
+        default: true
+        selector:
+          boolean:
+      save:
+        name: Save to the board
+        default: false
+        selector:
+          boolean:
+    sequence:
+      # ── Prepare ───────────────────────────────────────────────────────
+      - variables:
+          # Type numbers of the component (docs/SPEC.md)
+          types:
+            dot: 1
+            arc: 2
+            trail: 3
+            solid: 4
+            gradient: 5
+            segment: 6
+            pulse: 7
+            spin: 8
+            rainbow: 9
+            strobe: 10
+            sparkle: 11
+            comet: 12
+            threshold: 13
+            when: 18
+            mask: 19
+            rotate: 20
+            ticks: 21
+            repeat: 22
+            wave: 23
+            countdown: 24
+            series: 25
+          sounds: ["notify", "alert", "alarm", "chime", "success", "error"]
+          rings: >-
+            {{ [inner | default([], true), outer | default([], true),
+                glow | default([], true)] }}
+          rule: "{{ rules | default({}, true) }}"
+          # Rings to write: the Inner Glow only if it was given
+          positions: "{{ 30 if glow is defined else 20 }}"
+      - variables:
+          wrong_types: >-
+            {{ (rings[0] + rings[1] + rings[2]) | map(attribute='type')
+               | reject('in', types.keys() | list) | list }}
+
+      # ── Check before changing anything ────────────────────────────────
+      - if: "{{ wrong_types | length > 0 }}"
+        then:
+          - action: system_log.write
+            data:
+              level: error
+              logger: the_circle.load_profile
+              message: "Profile {{ profile }} not loaded, unknown primitives: {{ wrong_types | join(', ') }}"
+          - stop: "Unknown primitives"
+            error: true
+      - if: "{{ rings | map('length') | max > 10 }}"
+        then:
+          - action: system_log.write
+            data:
+              level: error
+              logger: the_circle.load_profile
+              message: "Profile {{ profile }} not loaded: a ring has more than 10 layers"
+          - stop: "More than 10 layers on a ring"
+            error: true
+
+      # ── Layers: every position of every ring ──────────────────────────
+      - repeat:
+          count: "{{ positions }}"
+          sequence:
+            - variables:
+                strip: "{{ (repeat.index - 1) // 10 }}"
+                layer: "{{ (repeat.index - 1) % 10 }}"
+            - variables:
+                item: "{{ rings[strip][layer] if layer < rings[strip] | length else {} }}"
+            - if: "{{ item.type is defined }}"
+              then:
+                - variables:
+                    colors: "{{ item.colors | default([item.color | default([255, 255, 255])]) }}"
+                    params: "{{ (item.params | default([]) + [0, 0, 0, 0])[:4] }}"
+                - action: esphome.the_circle_configure_layer
+                  data:
+                    profile: "{{ profile }}"
+                    strip: "{{ strip }}"
+                    layer: "{{ layer }}"
+                    type: "{{ types[item.type] }}"
+                    color_r: "{{ colors[0][0] }}"
+                    color_g: "{{ colors[0][1] }}"
+                    color_b: "{{ colors[0][2] }}"
+                    param0: "{{ params[0] }}"
+                    param1: "{{ params[1] }}"
+                    param2: "{{ params[2] }}"
+                    param3: "{{ params[3] }}"
+                    entity_id: "{{ item.entity | default('') }}"
+                    value_min: "{{ (item.range | default([0, 100]))[0] }}"
+                    value_max: "{{ (item.range | default([0, 100]))[1] }}"
+                    intensity: "{{ item.brightness | default(255) }}"
+                # Second, third and fourth colour
+                - if: "{{ colors | length > 1 }}"
+                  then:
+                    - repeat:
+                        for_each: "{{ colors[1:4] }}"
+                        sequence:
+                          - action: esphome.the_circle_set_layer_color
+                            data:
+                              profile: "{{ profile }}"
+                              strip: "{{ strip }}"
+                              layer: "{{ layer }}"
+                              color_index: "{{ repeat.index }}"
+                              r: "{{ repeat.item[0] }}"
+                              g: "{{ repeat.item[1] }}"
+                              b: "{{ repeat.item[2] }}"
+                # Colour by value
+                - if: "{{ item.limits is defined }}"
+                  then:
+                    - variables:
+                        zone: >-
+                          {{ item.limit_colors | default([[0, 255, 0], [255, 255, 0], [255, 0, 0]]) }}
+                    - action: esphome.the_circle_set_threshold
+                      data:
+                        profile: "{{ profile }}"
+                        strip: "{{ strip }}"
+                        layer: "{{ layer }}"
+                        enabled: 1
+                        threshold1: "{{ item.limits[0] }}"
+                        threshold2: "{{ item.limits[1] }}"
+                        r0: "{{ zone[0][0] }}"
+                        g0: "{{ zone[0][1] }}"
+                        b0: "{{ zone[0][2] }}"
+                        r1: "{{ zone[1][0] }}"
+                        g1: "{{ zone[1][1] }}"
+                        b1: "{{ zone[1][2] }}"
+                        r2: "{{ zone[2][0] }}"
+                        g2: "{{ zone[2][1] }}"
+                        b2: "{{ zone[2][2] }}"
+              else:
+                - action: esphome.the_circle_clear_layer
+                  data:
+                    profile: "{{ profile }}"
+                    strip: "{{ strip }}"
+                    layer: "{{ layer }}"
+
+      # ── Rules: slot 0 buzzer, 1 light, 2 radar, 3 presence ────────────
+      - repeat:
+          for_each: ["buzzer", "max_lux", "max_distance", "presence"]
+          sequence:
+            - variables:
+                slot: "{{ repeat.index - 1 }}"
+                given: "{{ rule[repeat.item] is defined }}"
+            - if: "{{ given }}"
+              then:
+                - action: esphome.the_circle_configure_control_layer
+                  data:
+                    profile: "{{ profile }}"
+                    slot: "{{ slot }}"
+                    type: "{{ 14 + slot }}"
+                    param0: >-
+                      {{ sounds.index(rule.buzzer.sound | default('notify')) if slot == 0
+                         else rule[repeat.item] if slot in [1, 2] else 0 }}
+                    entity_id: >-
+                      {{ rule.buzzer.entity if slot == 0 else rule.presence if slot == 3 else '' }}
+              else:
+                - action: esphome.the_circle_clear_control_layer
+                  data:
+                    profile: "{{ profile }}"
+                    slot: "{{ slot }}"
+
+      # ── Name, show, save ──────────────────────────────────────────────
+      - if: "{{ name | default('', true) | string | length > 0 }}"
+        then:
+          - action: esphome.the_circle_rename_profile
+            data:
+              profile: "{{ profile }}"
+              name: "{{ (name | string)[:15] }}"
+      - if: "{{ show | default(true) }}"
+        then:
+          - action: esphome.the_circle_set_profile
+            data:
+              profile_index: "{{ profile }}"
+      - if: "{{ save | default(false) }}"
+        then:
+          - action: esphome.the_circle_save_profiles
+      - action: system_log.write
+        data:
+          level: info
+          logger: the_circle.load_profile
+          message: >-
+            Profile {{ profile }} loaded: {{ rings[0] | length }} layers on the Inner Aura,
+            {{ rings[1] | length }} on the Outer Aura, {{ rule | length }} rules
+
   # ════════════════════════════════════════════════════════════════════════
   # Preset: Profile 0 – Spento (Off)
   # All strips black, no layers.
@@ -62,17 +328,11 @@ script:
     alias: "The Circle – Preset Off"
     description: "Clear all layers on profile 0"
     sequence:
-      - repeat:
-          count: 3
-          sequence:
-            - repeat:
-                count: 10
-                sequence:
-                  - action: esphome.the_circle_clear_layer
-                    data:
-                      profile: 0
-                      strip: "{{ repeat.outer.index - 1 }}"
-                      layer: "{{ repeat.index - 1 }}"
+      - action: script.the_circle_load_profile
+        data:
+          profile: 0
+          glow: []
+          show: false
 
   # ════════════════════════════════════════════════════════════════════════
   # Preset: Profile 1 – Orologio (Clock)

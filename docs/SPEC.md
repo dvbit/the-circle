@@ -156,6 +156,17 @@ Home Assistant limits a state to 255 characters. A missing or invalid value leav
 | Kitchen timer | Ticks, Countdown bound to a helper |
 | Energy prices of the day | Series with 24 values, dot bound to the hour from 0 to 24 |
 
+### Profiles in YAML
+
+Since 3.2.1, `script.the_circle_load_profile` in `ha_package_the_circle.yaml` replaces a whole profile from a short description.
+
+- Rings: `inner`, `outer`, `glow`, each a list of layers in drawing order. A missing `glow` is left as it is.
+- Layer: `type`, `params`, `color` or `colors`, `entity`, `range`, `limits`, `limit_colors`, `brightness`. Missing values take the defaults of the component.
+- Rules: `buzzer` (`sound`, `entity`), `max_lux`, `max_distance`, `presence`. Missing rules are removed.
+- An unknown type or more than 10 layers on a ring stops the script before it changes anything, with an error in the log.
+
+The examples of both README files use this description. Their data is in `tools/profiles.json` of the card repository, which also draws their pictures.
+
 ## Card and web page
 
 - The card shows 10 layers and names each parameter, with a menu where the values are fixed choices.
