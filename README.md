@@ -999,6 +999,7 @@ Seconds: then the previous profile comes back. 0 = the profile stays. -1 (`while
 - If two rules are in progress, the last one started is shown. When it ends, the other one comes back, if it is still in progress.
 - If you choose a profile yourself, or an automation does, it stays, and the rules in progress are cancelled. They start again the next time their sensor turns on.
 - A sensor that is already on when the board restarts does not start the rule. An unavailable sensor changes nothing.
+- The first time you use a sensor, reload the ESPHome integration of the device once: until then the board does not receive it, and the rule does not start.
 - The other rules of the profile still count: if its light rule is not met, the rings stay dark.
 - Saving the profiles while a rule is in progress keeps the previous one as the profile to show after a restart.
 

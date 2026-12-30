@@ -999,6 +999,7 @@ Secondi: poi torna il profilo precedente. 0 = il profilo resta. -1 (`while_on: t
 - Se sono in corso due regole, si vede l'ultima partita. Quando finisce torna l'altra, se è ancora in corso.
 - Se scegli tu un profilo, o lo fa un'automazione, quello resta e le regole in corso si annullano. Ripartono alla prossima accensione del loro sensore.
 - Un sensore già acceso quando la scheda si riavvia non fa partire la regola. Un sensore non disponibile non cambia nulla.
+- La prima volta che usi un sensore, ricarica una volta l'integrazione ESPHome del dispositivo: fino ad allora la scheda non lo riceve e la regola non parte.
 - Le altre regole del profilo valgono ancora: se quella della luce non è soddisfatta, gli anelli restano spenti.
 - Se salvi i profili mentre una regola è in corso, dopo un riavvio torna il profilo precedente.
 
