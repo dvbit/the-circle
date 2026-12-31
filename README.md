@@ -6,19 +6,113 @@
 
 The Circle is an ESPHome component that turns concentric LED rings into a clock and a display for your home. You build what they show from simple **primitives**, such as dots, bars, marks and countdowns, stacked in layers and bound to Home Assistant entities. You can change everything while the board runs, without compiling again.
 
-[How it works](#how-it-works) · [Making a profile](#making-a-profile) · [Primitives](#primitives) · [Combined profiles](#combined-profiles) · [Hardware](#hardware) · [Installation](#installation) · [Actions](#actions) · [Troubleshooting](#troubleshooting)
+[The object](#the-object) · [How it works](#how-it-works) · [Making a profile](#making-a-profile) · [Primitives](#primitives) · [Combined profiles](#combined-profiles) · [Hardware](#hardware) · [Installation](#installation) · [Actions](#actions) · [Troubleshooting](#troubleshooting)
+
+## The object
+
+The Circle is a round frame in dark wood that hangs on the wall like a clock without a face. Two LED strips run along it:
+
+- **Inner Aura** follows the inner edge and lights the white disc inside the frame;
+- **Outer Aura** is behind the frame and makes a halo on the wall around it.
+
+You do not see the LEDs of the halo, only their light. The board, the sensors and the power supply are in the frame, and a single mains cable comes out of it.
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="images/photos/wall.jpg" width="240" alt="A colour comet inside, a red arc on the wall"><br>A colour comet inside, a red arc on the wall</td>
+<td align="center" width="33%"><img src="images/photos/aura.jpg" width="240" alt="Two rings, two colours"><br>Two rings, two colours</td>
+<td align="center" width="33%"><img src="images/photos/segments.jpg" width="240" alt="Segments, one colour each"><br>Segments, one colour each</td>
+</tr>
+<tr>
+<td align="center" width="33%"><img src="images/photos/arc.jpg" width="240" alt="An arc"><br>An arc</td>
+<td align="center" width="33%"><img src="images/photos/white.jpg" width="240" alt="A full ring, in the dark"><br>A full ring, in the dark</td>
+<td align="center" width="33%"><img src="images/photos/shadow.jpg" width="240" alt="Shadow clock: a finger in the centre casts the two hands"><br>Shadow clock: a finger in the centre casts the two hands</td>
+</tr>
+</table>
+
+### What it does
+
+- **Clock**: hands as dots, bars or colours, or as shadows, with the time of Home Assistant.
+- **Home display**: oven and dishwasher progress, energy, weather, electricity prices, timers: any entity of Home Assistant.
+- **Alerts**: a doorbell, an alarm or a finished timer calls up its own profile and sounds the buzzer; then the previous profile comes back.
+- **Mood light**: rainbows, waves, sparkles and plain colours.
+- **It knows its surroundings**: it can light up only when someone is near, or only when the room is dark.
+- **Touch control**: four pads on the object change the profile, with a short beep.
+- **Ten profiles** stay on the board, which keeps them after a power cut. You edit them from Home Assistant with the [card](https://github.com/dvbit/the-circle-card), while it runs.
 
 ## Hardware
 
-| Ring | Chip | LEDs | GPIO | Index |
-|-------|------|------|------|-------|
-| Inner Aura | SK9822 | 263 | D16/D17 (SPI) | 0 |
-| Outer Aura | APA102 | 133 | D19/D18 (SPI) | 1 |
-| Inner Glow (optional) | SK6812 RGBW | 111 | D26 | 2 |
+This is the hardware of the object in the photos, and `the-circle.yaml` is written for it. With other parts, change the pins and the LED counts there.
 
-All rings start at **12 o'clock (0°)** and run **clockwise**.
+### Parts
 
-Additional hardware: LD2410 mmWave (presence/distance), BH1750 (ambient light), piezo buzzer (GPIO23), 4× capacitive touch pads (Left/Right/OK/Esc), BLE proxy.
+| Part | Model | What it is for |
+|---|---|---|
+| Board | [ESP32 WLED controller, 8 channels](https://www.tindie.com/products/giovannicas/esp32-wled-controller-8chan) by GiovanniCas | Runs ESPHome, drives and powers the strips |
+| Inner ring | SK9822 strip, 263 LEDs | Inner Aura, index 0 |
+| Outer ring | APA102 strip, 133 LEDs | Outer Aura, index 1 |
+| Power supply | Mean Well LPS-50-5, 5 V 10 A | Powers everything |
+| Radar | HLK-LD2410C | Presence and distance |
+| Light sensor | BH1750, address 0x23 | Brightness of the room |
+| Buzzer | Passive piezo, KY-006 type | Sounds and touch beep |
+| Touch pads | 4 pads, read by the ESP32 itself | Left, Right, OK, Esc |
+| 5 V bridge | 1 A fuse and a switch | Powers the ESP32 and the radar, see [Power](#power) |
+
+Both rings start at **12 o'clock (0°)** and run **clockwise**. The component can also draw a third ring, Inner Glow (index 2). It is not fitted here: OUTPUT 4 + and IO25 are kept free for it.
+
+### The board
+
+- **ESP32-WROOM-32D** module, with a micro-USB port for the first installation and for recovery.
+- **8 data outputs**, LED1 to LED8 = IO18, IO19, IO17, IO16, IO26, IO25, IO33, IO32. 74ACT125 chips raise them from 3.3 V to the 5 V of the strips. A strip with data and clock uses two.
+- **4 power outputs** for the strips, OUTPUT 1 to 4, each with its own blade fuse, F2 to F5.
+- **Free pins** on two headers: IO35, IO34, IO27, IO14, IO12 and IO15, IO2, IO23, IO22, IO21. The sensors, the buzzer and the touch pads use these.
+- **EXT-RELAY** connector (signal, GND, 5V) and **ESP32 UART** header (3V3, TX, RX, IO0, GND): here they only power the sensors.
+
+### Connections
+
+| Part | Its pin | Goes to, on the board |
+|---|---|---|
+| **Inner Aura** | Data | IO16 |
+| | Clock | IO17 |
+| | 5 V and GND, start of the strip | OUTPUT 1 + and − (fuse F2, 5 A) |
+| | 5 V and GND, end of the strip | OUTPUT 2 + and − (fuse F3, 7.5 A) |
+| **Outer Aura** | Data | IO19 |
+| | Clock | IO18 |
+| | 5 V and GND, both ends together | OUTPUT 3 + and − (fuse F4, 5 A) |
+| **Radar LD2410C** | TX | IO35 |
+| | RX | IO14 |
+| | VCC | EXT-RELAY 5V |
+| | GND | EXT-RELAY GND |
+| **Light sensor BH1750** | SDA | IO22 |
+| | SCL | IO21 |
+| | VCC | ESP32 UART 3V3, never 5 V |
+| | GND | ESP32 UART GND |
+| | ADDR | Not connected |
+| **Buzzer** | Signal (S) | IO23 |
+| | GND (−) | OUTPUT 4 − |
+| **Touch pads** | Left | IO27 |
+| | Right | IO15 |
+| | OK | IO2 |
+| | Esc | IO12 |
+| **Kept for Inner Glow** | Data and 5 V | IO25 and OUTPUT 4 + (fuse F5 not fitted) |
+
+- Each Aura has its own SPI bus. On a shared bus, one strip would also show the colours of the other.
+- IO12 is also the signal pin of EXT-RELAY: leave that pin of the connector free.
+
+### Power
+
+| From | To |
+|---|---|
+| Power supply, 5 V output (2 wires) | POSITIVE IN (both terminals) |
+| Power supply, 0 V output (2 wires) | NEGATIVE IN (both terminals) |
+| POSITIVE IN | 1 A fuse → switch → EXT-RELAY 5V |
+
+The last row is the **5 V bridge**. The board also accepts 12 V, and its regulator lowers the voltage for the ESP32. From 5 V too little is left: 3.9 V and 2.7 V were measured on the 5V and 3V3 pins. With the bridge they are 4.95 V and 3.3 V, with both rings on full white.
+
+- **The bridge is only for a 5 V supply.** With 12 V it would destroy the ESP32 and the radar.
+- **Never connect the USB port while the bridge is closed.** To use the USB port, switch off the power supply and open the switch of the bridge.
+- `the-circle.yaml` limits the current of the strips to 4.5 A and 2 A (`power_estimation`), and the Wi-Fi power to 10 dB, which avoids a restart after an update.
+- Disconnect the mains before you work inside the frame.
 
 ## Installation
 

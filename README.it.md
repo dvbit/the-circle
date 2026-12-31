@@ -6,19 +6,113 @@
 
 The Circle è un componente ESPHome che trasforma anelli LED concentrici in un orologio e in un display per la casa. Componi ciò che mostrano con **primitive** semplici, come punti, barre, tacche e conti alla rovescia, sovrapposte in livelli e collegate alle entità di Home Assistant. Puoi cambiare tutto mentre la scheda è in funzione, senza ricompilare.
 
-[Come funziona](#come-funziona) · [Creare un profilo](#creare-un-profilo) · [Primitive](#primitive) · [Profili combinati](#profili-combinati) · [Hardware](#hardware) · [Installazione](#installazione) · [Azioni](#azioni) · [Risoluzione problemi](#risoluzione-problemi)
+[L'oggetto](#loggetto) · [Come funziona](#come-funziona) · [Creare un profilo](#creare-un-profilo) · [Primitive](#primitive) · [Profili combinati](#profili-combinati) · [Hardware](#hardware) · [Installazione](#installazione) · [Azioni](#azioni) · [Risoluzione problemi](#risoluzione-problemi)
+
+## L'oggetto
+
+The Circle è una cornice rotonda in legno scuro, appesa al muro come un orologio senza quadrante. La percorrono due strisce LED:
+
+- **Inner Aura** segue il bordo interno e illumina il disco bianco dentro la cornice;
+- **Outer Aura** sta dietro la cornice e crea un alone sul muro tutto intorno.
+
+Dell'alone non si vedono i LED, solo la luce. La scheda, i sensori e l'alimentatore stanno nella cornice, da cui esce un solo cavo di rete.
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="images/photos/wall.jpg" width="240" alt="Una cometa di colori all'interno, un arco rosso sul muro"><br>Una cometa di colori all'interno, un arco rosso sul muro</td>
+<td align="center" width="33%"><img src="images/photos/aura.jpg" width="240" alt="Due anelli, due colori"><br>Due anelli, due colori</td>
+<td align="center" width="33%"><img src="images/photos/segments.jpg" width="240" alt="Segmenti, un colore ciascuno"><br>Segmenti, un colore ciascuno</td>
+</tr>
+<tr>
+<td align="center" width="33%"><img src="images/photos/arc.jpg" width="240" alt="Un arco"><br>Un arco</td>
+<td align="center" width="33%"><img src="images/photos/white.jpg" width="240" alt="Un anello intero, al buio"><br>Un anello intero, al buio</td>
+<td align="center" width="33%"><img src="images/photos/shadow.jpg" width="240" alt="Orologio a ombre: un dito al centro proietta le due lancette"><br>Orologio a ombre: un dito al centro proietta le due lancette</td>
+</tr>
+</table>
+
+### Che cosa fa
+
+- **Orologio**: lancette come punti, barre o colori, oppure come ombre, con l'ora di Home Assistant.
+- **Display per la casa**: avanzamento di forno e lavastoviglie, energia, meteo, prezzi dell'elettricità, timer: qualsiasi entità di Home Assistant.
+- **Avvisi**: il campanello, un allarme o un timer finito richiamano il loro profilo e fanno suonare il cicalino; poi torna il profilo precedente.
+- **Luce d'atmosfera**: arcobaleni, onde, scintille e tinte unite.
+- **Si accorge di ciò che ha intorno**: può accendersi solo se c'è qualcuno vicino, o solo se la stanza è buia.
+- **Comandi touch**: quattro tasti sull'oggetto cambiano profilo, con un breve bip.
+- **Dieci profili** restano sulla scheda, che li conserva anche senza corrente. Si modificano da Home Assistant con la [card](https://github.com/dvbit/the-circle-card), mentre è in funzione.
 
 ## Hardware
 
-| Anello | Chip | LED | GPIO | Indice |
-|-------|------|------|------|-------|
-| Inner Aura | SK9822 | 263 | D16/D17 (SPI) | 0 |
-| Outer Aura | APA102 | 133 | D19/D18 (SPI) | 1 |
-| Inner Glow (facoltativo) | SK6812 RGBW | 111 | D26 | 2 |
+Questo è l'hardware dell'oggetto nelle foto, e `the-circle.yaml` è scritto per questo. Con altri componenti, cambia lì i pin e il numero di LED.
 
-Tutti gli anelli partono da **ore 12 (0°)** e proseguono in **senso orario**.
+### Componenti
 
-Altro hardware: radar mmWave LD2410 (presenza e distanza), BH1750 (luce ambiente), cicalino piezo (GPIO23), 4 tasti touch capacitivi (Left/Right/OK/Esc), proxy BLE.
+| Componente | Modello | A che cosa serve |
+|---|---|---|
+| Scheda | [ESP32 WLED controller, 8 canali](https://www.tindie.com/products/giovannicas/esp32-wled-controller-8chan) di GiovanniCas | Esegue ESPHome, comanda e alimenta le strisce |
+| Anello interno | Striscia SK9822, 263 LED | Inner Aura, indice 0 |
+| Anello esterno | Striscia APA102, 133 LED | Outer Aura, indice 1 |
+| Alimentatore | Mean Well LPS-50-5, 5 V 10 A | Alimenta tutto |
+| Radar | HLK-LD2410C | Presenza e distanza |
+| Sensore di luce | BH1750, indirizzo 0x23 | Luminosità della stanza |
+| Cicalino | Piezo passivo, tipo KY-006 | Suoni e bip dei tasti |
+| Tasti touch | 4 piazzole, lette direttamente dall'ESP32 | Left, Right, OK, Esc |
+| Ponte 5 V | Fusibile da 1 A e interruttore | Alimenta l'ESP32 e il radar, vedi [Alimentazione](#alimentazione) |
+
+I due anelli partono da **ore 12 (0°)** e proseguono in **senso orario**. Il componente può disegnare anche un terzo anello, Inner Glow (indice 2). Qui non è montato: OUTPUT 4 + e IO25 restano liberi per lui.
+
+### La scheda
+
+- Modulo **ESP32-WROOM-32D**, con una porta micro-USB per la prima installazione e per il recupero.
+- **8 uscite dati**, da LED1 a LED8 = IO18, IO19, IO17, IO16, IO26, IO25, IO33, IO32. Dei chip 74ACT125 le portano da 3,3 V ai 5 V delle strisce. Una striscia con dati e clock ne usa due.
+- **4 uscite di alimentazione** per le strisce, da OUTPUT 1 a 4, ciascuna con il suo fusibile a lama, da F2 a F5.
+- **Pin liberi** su due file: IO35, IO34, IO27, IO14, IO12 e IO15, IO2, IO23, IO22, IO21. Li usano i sensori, il cicalino e i tasti touch.
+- Connettore **EXT-RELAY** (segnale, GND, 5V) e connettore **ESP32 UART** (3V3, TX, RX, IO0, GND): qui servono solo ad alimentare i sensori.
+
+### Collegamenti
+
+| Componente | Suo pin | Va a, sulla scheda |
+|---|---|---|
+| **Inner Aura** | Dati | IO16 |
+| | Clock | IO17 |
+| | 5 V e GND, inizio della striscia | OUTPUT 1 + e − (fusibile F2, 5 A) |
+| | 5 V e GND, fine della striscia | OUTPUT 2 + e − (fusibile F3, 7,5 A) |
+| **Outer Aura** | Dati | IO19 |
+| | Clock | IO18 |
+| | 5 V e GND, i due capi insieme | OUTPUT 3 + e − (fusibile F4, 5 A) |
+| **Radar LD2410C** | TX | IO35 |
+| | RX | IO14 |
+| | VCC | EXT-RELAY 5V |
+| | GND | EXT-RELAY GND |
+| **Sensore di luce BH1750** | SDA | IO22 |
+| | SCL | IO21 |
+| | VCC | ESP32 UART 3V3, mai 5 V |
+| | GND | ESP32 UART GND |
+| | ADDR | Non collegato |
+| **Cicalino** | Segnale (S) | IO23 |
+| | GND (−) | OUTPUT 4 − |
+| **Tasti touch** | Left | IO27 |
+| | Right | IO15 |
+| | OK | IO2 |
+| | Esc | IO12 |
+| **Riservati a Inner Glow** | Dati e 5 V | IO25 e OUTPUT 4 + (fusibile F5 non montato) |
+
+- Ogni Aura ha il suo bus SPI. Su un bus in comune, una striscia mostrerebbe anche i colori dell'altra.
+- IO12 è anche il pin di segnale di EXT-RELAY: lascia libero quel pin del connettore.
+
+### Alimentazione
+
+| Da | A |
+|---|---|
+| Alimentatore, uscita 5 V (2 fili) | POSITIVE IN (tutti e due i morsetti) |
+| Alimentatore, uscita 0 V (2 fili) | NEGATIVE IN (tutti e due i morsetti) |
+| POSITIVE IN | fusibile 1 A → interruttore → EXT-RELAY 5V |
+
+L'ultima riga è il **ponte 5 V**. La scheda accetta anche 12 V, e il suo regolatore abbassa la tensione per l'ESP32. Partendo da 5 V ne resta troppo poca: sui pin 5V e 3V3 si misuravano 3,9 V e 2,7 V. Con il ponte sono 4,95 V e 3,3 V, con i due anelli in bianco pieno.
+
+- **Il ponte vale solo con un alimentatore da 5 V.** Con 12 V distruggerebbe l'ESP32 e il radar.
+- **Non collegare mai la porta USB con il ponte chiuso.** Per usare la USB, spegni l'alimentatore e apri l'interruttore del ponte.
+- `the-circle.yaml` limita la corrente delle strisce a 4,5 A e 2 A (`power_estimation`) e la potenza del Wi-Fi a 10 dB, che evita un riavvio dopo un aggiornamento.
+- Stacca la spina prima di lavorare dentro la cornice.
 
 ## Installazione
 
