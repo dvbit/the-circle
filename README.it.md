@@ -130,7 +130,7 @@ Sostituisce il primo colore del livello e funziona con Punto, Arco, Scia, Tinta 
 
 Le regole appartengono al profilo, non a un anello. Quelle di luce, radar e presenza devono essere tutte vere, altrimenti tutti gli anelli restano spenti. La regola del cicalino suona soltanto, e solo per il profilo mostrato.
 
-La regola di attivazione è diversa: vale per tutti i profili, anche per quelli non in mostra. Quando il suo sensore si accende, il suo profilo prende il posto di quello sugli anelli, e poi glielo restituisce.
+La regola di attivazione è diversa: vale per tutti i profili, anche per quelli non in mostra. Quando il suo sensore la attiva, il suo profilo prende il posto di quello sugli anelli, e poi glielo restituisce.
 
 ## Creare un profilo
 
@@ -991,19 +991,19 @@ rules:
 
 `activate_profile` · tipo 26, slot 4
 
-Mostra il suo profilo quando un sensore binario si accende, qualunque sia il profilo in mostra in quel momento.
+Mostra il suo profilo quando un'entità si accende, si spegne o cambia, qualunque sia il profilo in mostra in quel momento. L'entità può essere un sensore binario, un interruttore, una luce o un aiutante: basta che abbia gli stati acceso e spento.
 
-Secondi: poi torna il profilo precedente. 0 = il profilo resta. -1 (`while_on: true` nello script) = il profilo precedente torna quando il sensore si spegne.
+Avvio (`when` nello script): 0 `turns_on`, si accende; 1 `turns_off`, si spegne; 2 `changes`, cambia. Secondi: poi torna il profilo precedente; 0 = il profilo resta; -1 (`until_back: true` nello script) = il profilo precedente torna quando l'entità cambia di nuovo.
 
-- La regola parte quando il sensore passa da spento ad acceso. Se si riaccende prima della fine, il tempo riparte.
+- Se il sensore fa ripartire la regola prima della fine, il tempo riparte da capo.
 - Se sono in corso due regole, si vede l'ultima partita. Quando finisce torna l'altra, se è ancora in corso.
-- Se scegli tu un profilo, o lo fa un'automazione, quello resta e le regole in corso si annullano. Ripartono alla prossima accensione del loro sensore.
-- Un sensore già acceso quando la scheda si riavvia non fa partire la regola. Un sensore non disponibile non cambia nulla.
+- Se scegli tu un profilo, o lo fa un'automazione, quello resta e le regole in corso si annullano. Ripartono la prossima volta che il loro sensore le attiva.
+- Lo stato che il sensore ha già quando la scheda si riavvia, o quando crei la regola, non la fa partire. Un sensore non disponibile non cambia nulla.
 - La prima volta che usi un sensore, ricarica una volta l'integrazione ESPHome del dispositivo: fino ad allora la scheda non lo riceve e la regola non parte.
 - Le altre regole del profilo valgono ancora: se quella della luce non è soddisfatta, gli anelli restano spenti.
 - Se salvi i profili mentre una regola è in corso, dopo un riavvio torna il profilo precedente.
 
-La regola richiede il firmware 3.3 e la card 2.3, e un sensore con stati acceso e spento.
+La regola richiede il firmware 3.3 e la card 2.3. Per farla partire quando il sensore si spegne o cambia servono il firmware 3.4 e la card 2.4; le regole già create partono ancora quando si accende.
 
 Esempio: **Mostra il profilo per 30 secondi quando suonano**
 
@@ -1016,7 +1016,7 @@ Esempio: **Mostra il profilo finché la TV è accesa**
 
 ```yaml
 rules:
-  activate: {entity: binary_sensor.tv_on, while_on: true}
+  activate: {entity: binary_sensor.tv_on, until_back: true}
 ```
 
 Esempio: **La sera passa a questo profilo e restaci**
@@ -1024,6 +1024,20 @@ Esempio: **La sera passa a questo profilo e restaci**
 ```yaml
 rules:
   activate: {entity: binary_sensor.evening, seconds: 0}
+```
+
+Esempio: **Su un profilo vuoto: anelli spenti finché la lampada è spenta**
+
+```yaml
+rules:
+  activate: {entity: switch.lamp, when: turns_off, until_back: true}
+```
+
+Esempio: **Mostra il profilo per 10 secondi ogni volta che la porta si apre o si chiude**
+
+```yaml
+rules:
+  activate: {entity: binary_sensor.front_door, when: changes, seconds: 10}
 ```
 
 ## Profili combinati
@@ -1284,7 +1298,7 @@ data:
     - {type: wave, params: [1, 60, 0.1, 1]}
   rules:
     buzzer: {sound: alarm, entity: input_boolean.pasta_ready}
-    activate: {entity: binary_sensor.pasta_in_progress, while_on: true}
+    activate: {entity: binary_sensor.pasta_in_progress, until_back: true}
 ```
 
 Accendi `input_boolean.pasta_timer`: il profilo compare da solo, e quello precedente torna dopo il segnale. Per un altro formato cambia i secondi, il numero di tacche e i minuti dell'automazione. Per avere l'ultimo minuto in rosso, metti il primo limite appena sopra 100 diviso i minuti.
@@ -1610,6 +1624,7 @@ Iniziano tutte con `esphome.<dispositivo>_`, come `esphome.the_circle_set_profil
 | `bind_entity` | Collega un livello a un'altra entità | `profile, strip, layer, entity_id, value_min, value_max` |
 | `clear_layer` | Toglie un livello | `profile, strip, layer` |
 | `configure_control_layer` | Crea una regola | `profile, slot, type, param0, entity_id` |
+| `configure_activate_rule` | Crea una regola di attivazione | `profile, trigger, seconds, entity_id` |
 | `clear_control_layer` | Toglie una regola | `profile, slot` |
 | `set_profile` | Mostra un profilo | `profile_index` |
 | `next_profile` | Profilo successivo, poi di nuovo dal primo | — |
@@ -1682,9 +1697,9 @@ Le modifiche si perdono a un riavvio finché non le salvi, con la card, con `sav
 
 Per tenere d'occhio la scheda, `the-circle.yaml` aggiunge due sensori con il [componente debug](https://esphome.io/components/debug/): memoria libera (`Free Memory`) e durata del ciclo (`Loop Time`).
 
-### Aggiornare dalla 3.0, 3.1 o 3.2
+### Aggiornare da una 3.x precedente
 
-Ricompila con la 3.3; i profili non cambiano. Per i tipi 18–21 serve la card 2.1, per i tipi 22–25 la card 2.2, per la regola di attivazione (26) la card 2.3. Se torni a una versione precedente, i livelli con tipi che non conosce non vengono caricati.
+Ricompila con la 3.4; i profili non cambiano. Per i tipi 18–21 serve la card 2.1, per i tipi 22–25 la card 2.2, per la regola di attivazione (26) la card 2.3, e la 2.4 per scegliere che cosa la fa partire. Se torni a una versione precedente, i livelli con tipi che non conosce non vengono caricati.
 
 ### Aggiornare dalla 2.x
 

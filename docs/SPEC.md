@@ -14,6 +14,7 @@ The work starts from firmware 2.2 and The Circle Card 1.2. The component stays g
 | 3.1 | When, Mask, Rotate, Ticks | 2.1: the four new types |
 | 3.2 | Repeat, Wave, Countdown, Series | 2.2: the four new types |
 | 3.3 | Activate, a rule that shows its profile when a binary sensor turns on | 2.3: the new rule |
+| 3.4 | Activate starts when the entity turns on, turns off or changes | 2.4: choice of the trigger |
 
 Each release is compiled, reviewed and installed only after approval.
 
@@ -170,6 +171,24 @@ A rule of the profile, like buzzer, light, radar and presence. It has its own sl
 The actions do not change: `configure_control_layer` with slot 4, type 26 and `param0`. Saved data of earlier releases stays valid: the new slot has its own keys. `get_profiles` reports `types: 26`; card 2.3 offers the rule only from that value on.
 
 Acceptance: every point above is covered by `tests/test_layers.cpp`, and the saving by `tests/test_storage.cpp`.
+
+## Release 3.4: trigger of the Activate rule
+
+`param1` of Activate (26) says what starts the rule:
+
+| `param1` | Starts when the entity | "Until it changes again" (`param0` = -1) |
+|---|---|---|
+| 0 | turns on; the default, and the value of rules saved by 3.3 | the previous profile returns when it turns off |
+| 1 | turns off | the previous profile returns when it turns on |
+| 2 | changes, either way | not available: only the seconds count, and -1 becomes 0 |
+
+1. With `param1` = 2 each change restarts the time.
+2. The first value after a restart, or for a new rule, starts nothing, whatever the trigger.
+3. `unavailable` and `unknown` are no change: the state after them is compared with the last valid one.
+4. New action `configure_activate_rule` with `profile`, `trigger`, `seconds` and `entity_id`. `configure_control_layer` keeps its fields, because Home Assistant requires every field of an action; with it the trigger is always 0.
+5. `get_profiles` reports `triggers: 3`; card 2.4 offers the choice only if it is there.
+
+Acceptance: every point above is covered by `tests/test_layers.cpp`.
 
 ## Example setups
 

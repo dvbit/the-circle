@@ -91,7 +91,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   // an action response instead of a text sensor state.
   // Ref: https://esphome.io/components/api/ (api.respond)
 
-  /// {"active":0,"count":10,"layers":10,"types":25,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}
+  /// {"active":0,"count":10,"layers":10,"types":26,"triggers":3,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}
   std::string export_profiles_list() { return this->serialize_profiles_list_(); }
 
   /// Full configuration of one profile; empty string if the index is invalid.
@@ -232,6 +232,14 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
         &TheCircleComponent::on_configure_control_layer,
         "configure_control_layer",
         {"profile", "slot", "type", "param0", "entity_id"});
+
+    // Service: the_circle.configure_activate_rule(profile, trigger, seconds, entity_id)
+    // A separate action, since v3.4: Home Assistant requires every field of an
+    // action, so a new field above would break the callers written for v3.3.
+    register_service(
+        &TheCircleComponent::on_configure_activate_rule,
+        "configure_activate_rule",
+        {"profile", "trigger", "seconds", "entity_id"});
 
     // Service: the_circle.clear_control_layer(profile, slot)
     register_service(
@@ -527,7 +535,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     return prim && prim->type == PRIM_ACTIVATE ? static_cast<ActivatePrimitive *>(prim) : nullptr;
   }
 
-  /// Start the rules whose entity has turned on and end those that are over.
+  /// Start the rules whose trigger has happened and end those that are over.
   void evaluate_activations_(uint32_t now) {
     bool changed = false;
     for (int p = 0; p < this->num_profiles_; p++) {
@@ -537,7 +545,8 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
       if (rule->stays()) {
         // Nothing to go back to any more
-        ESP_LOGI("the_circle", "Activate: %s on, profile %d stays", rule->ha_entity_id.c_str(), p);
+        ESP_LOGI("the_circle", "Activate: %s %s, profile %d stays",
+                 rule->ha_entity_id.c_str(), rule->event(), p);
         this->activations_.clear();
         this->base_profile_ = p;
         continue;
@@ -545,19 +554,19 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       // The last rule started goes on top; if it was in progress, its time restarts
       remove_activation_(p);
       this->activations_.push_back({p, now});
-      if (rule->while_on()) {
-        ESP_LOGI("the_circle", "Activate: %s on, profile %d until it turns off",
-                 rule->ha_entity_id.c_str(), p);
+      if (rule->until_back()) {
+        ESP_LOGI("the_circle", "Activate: %s %s, profile %d until it changes again",
+                 rule->ha_entity_id.c_str(), rule->event(), p);
       } else {
-        ESP_LOGI("the_circle", "Activate: %s on, profile %d for %g s",
-                 rule->ha_entity_id.c_str(), p, rule->params[0]);
+        ESP_LOGI("the_circle", "Activate: %s %s, profile %d for %g s",
+                 rule->ha_entity_id.c_str(), rule->event(), p, rule->params[0]);
       }
     }
 
     for (size_t i = 0; i < this->activations_.size();) {
       const Activation &a = this->activations_[i];
       auto *rule = activate_rule_(a.profile);
-      if (rule && (rule->while_on() ? rule->is_on() : now - a.started_ms < rule->duration_ms())) {
+      if (rule && (rule->until_back() ? rule->holds() : now - a.started_ms < rule->duration_ms())) {
         i++;
         continue;
       }
@@ -903,7 +912,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
    * Configure a control layer on a profile.
    * @param profile  Profile index
    * @param slot     0=buzzer, 1=lux_gate, 2=mmwave_gate, 3=ha_presence_gate, 4=activate
-   * @param type     Primitive type (14–17)
+   * @param type     Primitive type (14–17, 26)
    * @param param0   Main parameter (sound preset / lux threshold / distance)
    * @param entity_id  HA entity for buzzer and ha_presence_gate
    *
@@ -911,6 +920,25 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
    */
   void on_configure_control_layer(int32_t profile, int32_t slot, int32_t type,
                                    float param0, std::string entity_id) {
+    configure_control_(profile, slot, type, param0, 0.0f, entity_id);
+  }
+
+  /**
+   * Configure the rule that shows a profile.
+   * @param profile    Profile index
+   * @param trigger    0 = the entity turns on, 1 = turns off, 2 = changes
+   * @param seconds    Time shown; 0 = it stays, -1 = until the entity changes again
+   * @param entity_id  HA entity with the states on and off
+   *
+   * Ref: service the_circle.configure_activate_rule, docs/SPEC.md – "Release 3.4"
+   */
+  void on_configure_activate_rule(int32_t profile, int32_t trigger, float seconds, std::string entity_id) {
+    configure_control_(profile, ACTIVATE_SLOT, PRIM_ACTIVATE, seconds, (float) trigger, entity_id);
+  }
+
+  /// Install a rule, for the two actions above.
+  void configure_control_(int32_t profile, int32_t slot, int32_t type, float param0, float param1,
+                          const std::string &entity_id) {
     if (profile < 0 || profile >= this->num_profiles_) return;
     if (slot < 0 || slot >= MAX_CONTROL_LAYERS) return;
 
@@ -931,6 +959,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     }
 
     prim->params[0] = param0;
+    prim->params[1] = param1;
     warn_corrected_params(*prim, profile, -1, slot);
     if (entity_id.empty() && needs_entity(*prim)) {
       ESP_LOGW("the_circle", "Control layer P%d C%d: type %d needs an entity",
@@ -954,8 +983,8 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       subscribe_to_entity(profile, -1, slot, entity_id);
     }
 
-    ESP_LOGI("the_circle", "Control layer P%d C%d: type=%d param0=%.1f entity=%s",
-             (int)profile, (int)slot, (int)type, param0, entity_id.c_str());
+    ESP_LOGI("the_circle", "Control layer P%d C%d: type=%d param0=%.1f param1=%.0f entity=%s",
+             (int)profile, (int)slot, (int)type, prim->params[0], prim->params[1], entity_id.c_str());
     notify_changed_();
   }
 
@@ -1292,6 +1321,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     json += std::to_string(this->layers_per_strip_);
     json += ",\"types\":";  // highest type, since v3.1
     json += std::to_string(PRIM_MAX - 1);
+    json += ",\"triggers\":3";  // ways to start an activate rule, since v3.4
     json += ",\"leds\":[";
     for (int s = 0; s < MAX_STRIPS; s++) {
       if (s > 0) json += ",";

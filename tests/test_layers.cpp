@@ -246,7 +246,7 @@ static void test_json() {
   CHECK(circle.export_profile(0).find(
         "{\"i\":1,\"t\":2,\"c\":[[0,0,0],[0,0,0],[1,2,3]],\"p\":[0,0,0,0],\"int\":40,\"eid\":\"sensor.x\",\"vx\":360,"
         "\"hv\":12.500,\"th\":{\"on\":1,\"t1\":10,\"t2\":20,\"c\":[[0,1,2],[3,4,5],[6,7,8]]}}") != std::string::npos);
-  CHECK(circle.export_profiles_list().find("\"layers\":10,\"types\":26,\"leds\":[120,0,0]") != std::string::npos);
+  CHECK(circle.export_profiles_list().find("\"layers\":10,\"types\":26,\"triggers\":3,\"leds\":[120,0,0]") != std::string::npos);
 }
 
 // ── Activate rule (type 26, slot 4) ──────────────────────────────────────────
@@ -328,6 +328,65 @@ static void test_activate() {
   circle.on_set_profile(0);
 }
 
+static void rule(int profile, int trigger, float seconds, const char *entity) {
+  circle.on_configure_activate_rule(profile, trigger, seconds, entity);
+}
+
+static void test_activate_triggers() {
+  const char *lamp = "switch.lamp";
+  circle.on_set_profile(1);
+  // Turns off: the first value never triggers, turning on does not either
+  rule(3, 1, 0, lamp);
+  set(lamp, false); CHECK(shown() == 1);
+  set(lamp, true); CHECK(shown() == 1);
+  circle.receive(lamp, "unavailable"); CHECK(shown() == 1);
+  set(lamp, true); CHECK(shown() == 1);
+  set(lamp, false); CHECK(shown() == 3 && circle.base_profile_ == 3);  // it stays
+  set(lamp, true); CHECK(shown() == 3);
+
+  // Turns off, until it turns on again; unavailable does not end it
+  circle.on_set_profile(1);
+  rule(3, 1, -1, lamp);
+  set(lamp, false); CHECK(shown() == 3 && circle.base_profile_ == 1);
+  circle.receive(lamp, "unavailable"); frame(100000); CHECK(shown() == 3);
+  set(lamp, false); CHECK(shown() == 3);
+  set(lamp, true); CHECK(shown() == 1);
+
+  // Turns off, for a time
+  rule(3, 1, 10, lamp);
+  set(lamp, false); CHECK(shown() == 3);
+  set(lamp, true); CHECK(shown() == 3);
+  frame(10000); CHECK(shown() == 1);
+
+  // Changes: both ways, each change restarts the time
+  rule(3, 2, 10, lamp);
+  set(lamp, true); CHECK(shown() == 1);  // the same state again is no change
+  set(lamp, false); CHECK(shown() == 3);
+  frame(8000); set(lamp, true); frame(); frame(8000); CHECK(shown() == 3);
+  frame(2000); CHECK(shown() == 1);
+  // on, unavailable, off is a change; on, unavailable, on is not
+  circle.receive(lamp, "unavailable"); set(lamp, true); CHECK(shown() == 1);
+  circle.receive(lamp, "unavailable"); set(lamp, false); CHECK(shown() == 3);
+  frame(10000); CHECK(shown() == 1);
+
+  // Two profiles, one for on and one for off
+  rule(3, 1, 0, lamp); rule(4, 0, 0, lamp);
+  set(lamp, true); CHECK(shown() == 4);
+  set(lamp, false); CHECK(shown() == 3);
+
+  // Limits: "changes" has no way back; an unknown trigger is "turns on"
+  int before = stub_warnings;
+  rule(3, 2, -1, lamp); CHECK(circle.activate_rule_(3)->stays());
+  rule(3, 7, 5, lamp); CHECK(circle.activate_rule_(3)->trigger() == ActivatePrimitive::TURNS_ON);
+  CHECK(stub_warnings == before + 2);
+  rule(3, 1, -1, lamp);
+  CHECK(circle.export_profile(3).find("\"t\":26,\"c\":[[255,255,255]],\"p\":[-1,1,0,0]") != std::string::npos);
+  CHECK(circle.export_profiles_list().find("\"types\":26,\"triggers\":3") != std::string::npos);
+  rule(3, 30, lamp); CHECK(circle.activate_rule_(3)->trigger() == ActivatePrimitive::TURNS_ON);  // the 3.3 action
+  circle.on_clear_control_layer(3, 4); circle.on_clear_control_layer(4, 4);
+  circle.on_set_profile(0);
+}
+
 int main() {
   circle.set_strip(0, &ring_state);
   circle.setup();
@@ -345,6 +404,7 @@ int main() {
   test_limits();
   test_json();
   test_activate();
+  test_activate_triggers();
   puts(failures ? "FAILED" : "all checks passed");
   return failures ? 1 : 0;
 }

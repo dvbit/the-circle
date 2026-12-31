@@ -130,7 +130,7 @@ It replaces the first colour of the layer, and works with Dot, Arc, Trail, Solid
 
 Rules belong to the profile, not to a ring. The light, radar and presence rules must all be true, otherwise every ring stays dark. The buzzer rule only plays a sound and only for the profile that is shown.
 
-The activation rule is different: it works for every profile, also those not shown. When its sensor turns on, its profile takes the place of the one on the rings, and then gives it back.
+The activation rule is different: it works for every profile, also those not shown. When its sensor triggers it, its profile takes the place of the one on the rings, and then gives it back.
 
 ## Making a profile
 
@@ -991,19 +991,19 @@ rules:
 
 `activate_profile` · type 26, slot 4
 
-Shows its profile when a binary sensor turns on, whatever profile is shown at that moment.
+Shows its profile when an entity turns on, turns off or changes, whatever profile is shown at that moment. The entity can be a binary sensor, a switch, a light or a helper: anything whose states are on and off.
 
-Seconds: then the previous profile comes back. 0 = the profile stays. -1 (`while_on: true` in the script) = the previous profile comes back when the sensor turns off.
+Trigger (`when` in the script): 0 `turns_on`, 1 `turns_off`, 2 `changes`. Seconds: then the previous profile comes back; 0 = the profile stays; -1 (`until_back: true` in the script) = the previous profile comes back when the entity changes again.
 
-- The rule starts when the sensor goes from off to on. If it turns on again before the end, the time restarts.
+- If the sensor starts the rule again before the end, the time restarts.
 - If two rules are in progress, the last one started is shown. When it ends, the other one comes back, if it is still in progress.
-- If you choose a profile yourself, or an automation does, it stays, and the rules in progress are cancelled. They start again the next time their sensor turns on.
-- A sensor that is already on when the board restarts does not start the rule. An unavailable sensor changes nothing.
+- If you choose a profile yourself, or an automation does, it stays, and the rules in progress are cancelled. They start again the next time their sensor triggers them.
+- The state the sensor already has when the board restarts, or when you create the rule, does not start it. An unavailable sensor changes nothing.
 - The first time you use a sensor, reload the ESPHome integration of the device once: until then the board does not receive it, and the rule does not start.
 - The other rules of the profile still count: if its light rule is not met, the rings stay dark.
 - Saving the profiles while a rule is in progress keeps the previous one as the profile to show after a restart.
 
-The rule needs firmware 3.3 and card 2.3, and a sensor whose states are on and off.
+The rule needs firmware 3.3 and card 2.3. Starting it when the sensor turns off or changes needs firmware 3.4 and card 2.4; rules made before keep starting when it turns on.
 
 Example: **Show the profile for 30 seconds when someone rings**
 
@@ -1016,7 +1016,7 @@ Example: **Show the profile as long as the TV is on**
 
 ```yaml
 rules:
-  activate: {entity: binary_sensor.tv_on, while_on: true}
+  activate: {entity: binary_sensor.tv_on, until_back: true}
 ```
 
 Example: **In the evening, switch to this profile and stay there**
@@ -1024,6 +1024,20 @@ Example: **In the evening, switch to this profile and stay there**
 ```yaml
 rules:
   activate: {entity: binary_sensor.evening, seconds: 0}
+```
+
+Example: **On an empty profile: rings dark while the lamp is off**
+
+```yaml
+rules:
+  activate: {entity: switch.lamp, when: turns_off, until_back: true}
+```
+
+Example: **Show the profile for 10 seconds every time the door opens or closes**
+
+```yaml
+rules:
+  activate: {entity: binary_sensor.front_door, when: changes, seconds: 10}
 ```
 
 ## Combined profiles
@@ -1284,7 +1298,7 @@ data:
     - {type: wave, params: [1, 60, 0.1, 1]}
   rules:
     buzzer: {sound: alarm, entity: input_boolean.pasta_ready}
-    activate: {entity: binary_sensor.pasta_in_progress, while_on: true}
+    activate: {entity: binary_sensor.pasta_in_progress, until_back: true}
 ```
 
 Turn on `input_boolean.pasta_timer`: the profile appears by itself, and the previous one comes back after the signal. For another shape, change the seconds, the number of marks and the minutes of the automation. For the last minute in red, set the first limit just above 100 divided by the minutes.
@@ -1610,6 +1624,7 @@ All start with `esphome.<device>_`, such as `esphome.the_circle_set_profile`.
 | `bind_entity` | Bind a layer to another entity | `profile, strip, layer, entity_id, value_min, value_max` |
 | `clear_layer` | Remove a layer | `profile, strip, layer` |
 | `configure_control_layer` | Create a rule | `profile, slot, type, param0, entity_id` |
+| `configure_activate_rule` | Create an activation rule | `profile, trigger, seconds, entity_id` |
 | `clear_control_layer` | Remove a rule | `profile, slot` |
 | `set_profile` | Show a profile | `profile_index` |
 | `next_profile` | Next profile, then again from the first | — |
@@ -1660,7 +1675,7 @@ api:
               root["data"] = id(circle).export_profile(profile);
 ```
 
-- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"types":26,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
+- `esphome.the_circle_get_profiles` → `{"active":0,"count":10,"layers":10,"types":26,"triggers":3,"leds":[263,133,0],"profiles":[{"i":0,"n":"Clock"},...]}`
 - `esphome.the_circle_get_profile` → `{"p":0,"n":"Clock","s":[{"i":0,"l":[{"i":0,"t":1,...}]}],"cl":[...]}` (`cl` = control layers)
 
 A strip that is not fitted reports 0 LEDs. `types` is the highest primitive type of this firmware (since v3.1).
@@ -1694,9 +1709,9 @@ sensor:
       name: "Loop Time"
 ```
 
-### Upgrading from 3.0, 3.1 or 3.2
+### Upgrading from an earlier 3.x
 
-Rebuild with 3.3; profiles do not change. Types 18–21 need card 2.1 and types 22–25 need card 2.2. The activation rule (26) needs card 2.3. If you go back to an earlier version, layers with types it does not know are not loaded.
+Rebuild with 3.4; profiles do not change. Types 18–21 need card 2.1 and types 22–25 need card 2.2. The activation rule (26) needs card 2.3, and card 2.4 to choose its trigger. If you go back to an earlier version, layers with types it does not know are not loaded.
 
 ### Upgrading from 2.x
 

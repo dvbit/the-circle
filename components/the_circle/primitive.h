@@ -61,7 +61,7 @@ enum PrimitiveType : uint8_t {
   PRIM_COUNTDOWN,       // 24 – a ring that empties over a set time
   PRIM_SERIES,          // 25 – sectors colored from a list of numbers
   // ── Rule (control, since v3.3) ─────────────────────────────────────
-  PRIM_ACTIVATE,        // 26 – shows its profile when an HA entity turns on
+  PRIM_ACTIVATE,        // 26 – shows its profile when an HA entity turns on, off or changes
   PRIM_MAX
 };
 
@@ -1353,27 +1353,32 @@ struct HaPresenceGatePrimitive : Primitive {
 };
 
 /**
- * ACTIVATE – Shows the profile it belongs to when an HA entity turns on.
+ * ACTIVATE – Shows the profile it belongs to when an HA entity turns on, turns
+ * off or changes.
  * Unlike the other rules it is watched whatever profile is shown.
  *
  * params[0] = seconds: then the previous profile comes back
  *             0  = the profile stays
- *             -1 = the previous profile comes back when the entity turns off
+ *             -1 = the previous profile comes back when the entity changes again
+ *                  (not for the trigger CHANGES, which has no way back)
+ * params[1] = trigger: 0 turns on, 1 turns off, 2 changes (since v3.4)
  *
  * This primitive only notices the changes; TheCircleComponent switches the
  * profiles, because several rules can be in progress at the same time.
  *
- * Ref: docs/SPEC.md – "Release 3.3"
+ * Ref: docs/SPEC.md – "Release 3.3", "Release 3.4"
  */
 struct ActivatePrimitive : Primitive {
-  static constexpr float WHILE_ON = -1.0f;
+  static constexpr float UNTIL_BACK = -1.0f;
+  enum Trigger { TURNS_ON = 0, TURNS_OFF = 1, CHANGES = 2 };
 
   ActivatePrimitive() { type = PRIM_ACTIVATE; }
 
   bool is_control() const override { return true; }
   void render(Color *buffer, int num_leds, uint32_t now_ms) override {}
 
-  bool while_on() const { return params[0] < 0.0f; }
+  Trigger trigger() const { return (Trigger) (int) params[1]; }
+  bool until_back() const { return params[0] < 0.0f; }
   bool stays() const { return params[0] == 0.0f; }
   uint32_t duration_ms() const { return (uint32_t) (params[0] * 1000.0f); }
 
@@ -1386,20 +1391,23 @@ struct ActivatePrimitive : Primitive {
     Primitive::on_state(state, value, valid, now_ms);
     const bool on = value >= 0.5f;
     // The first value after a restart, or for a new rule, never triggers
-    if (seen_ && on && !on_) triggered_ = true;
+    if (seen_ && on != on_ && (trigger() == CHANGES || on == (trigger() == TURNS_ON))) triggered_ = true;
     seen_ = true;
     on_ = on;
   }
 
-  /// Whether the entity has turned on since the last call.
+  /// Whether the trigger has happened since the last call.
   bool take_trigger() {
     const bool triggered = triggered_;
     triggered_ = false;
     return triggered;
   }
 
-  /// The last valid state.
-  bool is_on() const { return on_; }
+  /// Whether the entity is still in the state that started the rule.
+  bool holds() const { return on_ == (trigger() == TURNS_ON); }
+
+  /// What the entity did, for the log.
+  const char *event() const { return on_ ? "turned on" : "turned off"; }
 
  private:
   bool seen_{false};
@@ -1489,12 +1497,16 @@ inline uint8_t limit_params(Primitive &prim) {
       {{0, 48, true}, {0, 360, false}, {0, 0, true}, {0, 0, true}},
   };
   if (prim.type == PRIM_ACTIVATE) {
-    // Seconds, at most a day; any negative number means "while the entity is on"
+    // Trigger: 0, 1 or 2; anything else is the default
+    const float t = prim.params[1];
+    if (t != 1.0f && t != 2.0f) prim.params[1] = 0.0f;
+    // Seconds, at most a day; any negative number means "until the entity changes
+    // again", which the trigger CHANGES does not have: there the profile stays
     const float v = prim.params[0];
     if (!std::isfinite(v)) prim.params[0] = 0.0f;
-    else if (v < 0.0f) prim.params[0] = ActivatePrimitive::WHILE_ON;
+    else if (v < 0.0f) prim.params[0] = t == 2.0f ? 0.0f : ActivatePrimitive::UNTIL_BACK;
     else prim.params[0] = fminf(v, 86400.0f);
-    return prim.params[0] != v ? 1 : 0;
+    return (prim.params[0] != v ? 1 : 0) | (prim.params[1] != t ? 2 : 0);
   }
   if (prim.type < PRIM_WHEN || prim.type > PRIM_SERIES) return 0;
 

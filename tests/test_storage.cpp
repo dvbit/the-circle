@@ -100,6 +100,7 @@ int main(int argc, char **argv) {
     a[p].set_control_layer(0, create_primitive(PRIM_BUZZER));
     a[p].set_control_layer(4, create_primitive(PRIM_ACTIVATE));
     a[p].control_layers[4].primitive->params[0] = -1;
+    a[p].control_layers[4].primitive->params[1] = p % 2;
   }
   CHECK(save(sa, a, 3) == 1 + 10 + 300 + 20);
   CHECK(flash.max_pending == 1);  // never more than one slot waiting in RAM
