@@ -37,7 +37,7 @@ You do not see the LEDs of the halo, only their light. The board, the sensors an
 - **Alerts**: a doorbell, an alarm or a finished timer calls up its own profile and sounds the buzzer; then the previous profile comes back.
 - **Mood light**: rainbows, waves, sparkles and plain colours.
 - **It knows its surroundings**: it can light up only when someone is near, or only when the room is dark.
-- **Touch control**: four pads on the object change the profile, with a short beep.
+- **Touch control**: four pads on the object change the profile, with a short beep. Two pads together switch everything off and keep it off, whatever the automations do.
 - **Ten profiles** stay on the board, which keeps them after a power cut. You edit them from Home Assistant with the [card](https://github.com/dvbit/the-circle-card), while it runs.
 
 ## Hardware
@@ -1736,6 +1736,58 @@ Right and OK show the next profile, Left and Esc the previous one, from the firs
 
 The web page of the board can also edit layers: choose profile, strip and layer, then the primitive, its parameters, colour and entity. It does not show the values already saved, so the card is easier.
 
+### Two pads together
+
+Pressing any two pads within a quarter of a second switches the rings off and **blocks** them, with a scale going down. Pressing two pads again brings back the last profile you chose, with a scale going up. If the rings were only off, two pads switch them on.
+
+While The Circle is blocked:
+
+- The rings stay off. If an automation or a person switches them on in Home Assistant, they go off again at once. Your presence or radar automations need no change.
+- The Activate profile rules do nothing, and what they missed is not made up for later. The buzzer rules and the network tunes are silent.
+- A single pad does nothing.
+- The block survives a restart and a power cut.
+
+The `Block` switch sets and clears the block from Home Assistant, without a sound. Clearing it there does not switch the rings on. To keep an automation from trying at all, use the switch as a condition:
+
+```yaml
+conditions:
+  - condition: state
+    entity_id: switch.the_circle_block
+    state: "off"
+```
+
+### Sounds of the board
+
+| Sound | When |
+| --- | --- |
+| Beep | One pad pressed, a quarter of a second later |
+| Scale down, scale up | Two pads: rings off, rings on |
+| Start-up tune | Power is applied; not after an update or an automatic restart |
+| Network connected | WiFi connects after a start, or comes back after an announced loss |
+| Network lost | WiFi has been missing for 10 seconds, once |
+
+The `System Sounds` switch silences the last three. The tunes are in `the-circle.yaml` in RTTTL format and can be changed there. In a configuration of your own, call `pad_pressed` from each pad and give the component its sounds:
+
+```yaml
+the_circle:
+  # ...the options shown under Installation
+  on_pad:        # one pad alone
+    - script.execute: touch_beep
+  on_pads_off:   # two pads, rings off
+    - rtttl.play: "off:d=16,o=5,b=240:c6,b,a,g,f,e,d,c"
+  on_pads_on:    # two pads, rings on
+    - rtttl.play: "on:d=16,o=5,b=240:c,d,e,f,g,a,b,c6"
+
+binary_sensor:
+  - platform: esp32_touch
+    name: "Touch Right"
+    pin: GPIO15
+    threshold: 330
+    on_press:
+      # A different number for each pad, then +1 (next) or -1 (previous profile)
+      - lambda: id(circle).pad_pressed(2, 1);
+```
+
 ## Home Assistant package
 
 `ha_package_the_circle.yaml` contains:
@@ -1805,7 +1857,7 @@ sensor:
 
 ### Upgrading from an earlier 3.x
 
-Rebuild with 3.4; profiles do not change. Types 18–21 need card 2.1 and types 22–25 need card 2.2. The activation rule (26) needs card 2.3, and card 2.4 to choose its trigger. If you go back to an earlier version, layers with types it does not know are not loaded.
+Rebuild with 3.5; profiles do not change. Types 18–21 need card 2.1 and types 22–25 need card 2.2. The activation rule (26) needs card 2.3, and card 2.4 to choose its trigger. If you go back to an earlier version, layers with types it does not know are not loaded.
 
 ### Upgrading from 2.x
 

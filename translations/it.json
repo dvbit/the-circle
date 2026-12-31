@@ -26,6 +26,10 @@
     "text": {
       "entity_id_input": { "name": "ID Entità" },
       "profile_name": { "name": "Nome Profilo" }
+    },
+    "switch": {
+      "block": { "name": "Blocco" },
+      "system_sounds": { "name": "Suoni di sistema" }
     }
   }
 }

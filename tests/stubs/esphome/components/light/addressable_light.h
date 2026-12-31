@@ -9,7 +9,15 @@ struct AddressableLight {
   void schedule_show() {}
 };
 struct LightState {
+  struct Values { bool on; bool is_on() const { return on; } };
+  struct Call {
+    LightState *light; bool on;
+    void perform() { light->remote_values.on = on; }
+  };
   AddressableLight *output;
+  Values remote_values{false};
+  Call turn_on() { return {this, true}; }
+  Call turn_off() { return {this, false}; }
   AddressableLight *get_output() { return output; }
 };
 }  // namespace esphome::light

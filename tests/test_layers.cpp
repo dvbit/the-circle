@@ -387,6 +387,65 @@ static void test_activate_triggers() {
   circle.on_set_profile(0);
 }
 
+static void test_pads_and_block() {
+  auto pads = [](int a, int b, uint32_t gap = 100) {
+    circle.pad_pressed(a, 1); frame(gap); circle.pad_pressed(b, -1); frame(1100);
+  };
+  auto &light = ring_state.remote_values;
+  clear();
+  layer(0, PRIM_SOLID);
+  circle.on_set_profile(0);
+  light.on = true;
+
+  // One pad acts after the wait, once; a bounce of the same pad is not a pair
+  circle.pad_pressed(1, 1); frame(200); CHECK(shown() == 0);
+  circle.pad_pressed(1, 1); frame(60); CHECK(shown() == 1);
+  frame(300); CHECK(shown() == 1 && circle.on_pad_.count == 1);
+  circle.pad_pressed(2, -1); frame(260); CHECK(shown() == 0);
+  // Too far apart: two single presses
+  pads(1, 2, 300); CHECK(shown() == 0 && !circle.is_blocked() && circle.on_pad_.count == 4);
+
+  // Two pads: off, blocked, same profile. A third finger does nothing
+  CHECK(lit() == LEDS);
+  circle.pad_pressed(1, 1); frame(100); circle.pad_pressed(2, -1); frame(100); circle.pad_pressed(3, 1);
+  frame(1100);
+  CHECK(circle.is_blocked() && !light.on && shown() == 0 && lit() == 0);
+  CHECK(circle.on_pads_off_.count == 1 && circle.on_pad_.count == 4);
+
+  // Blocked: black even if switched on, one pad and the rules do nothing
+  light.on = true; frame(); CHECK(lit() == 0);
+  light.on = false;
+  circle.pad_pressed(1, 1); frame(300); CHECK(shown() == 0 && circle.on_pad_.count == 4);
+  rule(3, 0, -1, "binary_sensor.presence");
+  circle.on_configure_control_layer(0, 0, PRIM_BUZZER, 1, "binary_sensor.ring");
+  set("binary_sensor.ring", false);
+  set("binary_sensor.presence", false); set("binary_sensor.presence", true); set("binary_sensor.ring", true);
+  CHECK(shown() == 0 && !circle.buzzer_playing_);
+
+  // It survives a restart
+  static TheCircleComponent restarted;
+  restarted.setup(); CHECK(restarted.is_blocked());
+
+  // Two pads again: on, last profile chosen; the lost triggers do not come back
+  pads(3, 4); CHECK(!circle.is_blocked() && light.on && shown() == 0 && lit() == LEDS);
+  CHECK(circle.on_pads_on_.count == 1 && !circle.buzzer_playing_);
+  set("binary_sensor.presence", false); set("binary_sensor.presence", true); CHECK(shown() == 3);
+
+  // Off during a rule: back on with the profile chosen by hand, not the one of the rule
+  pads(1, 2); CHECK(circle.is_blocked()); pads(1, 2); CHECK(shown() == 0);
+  // Switched off by Home Assistant, not blocked: two pads switch on
+  light.on = false; pads(1, 2); CHECK(light.on && !circle.is_blocked());
+
+  // From Home Assistant: no sound, and unblocking does not switch on
+  const int sounds = circle.on_pads_on_.count + circle.on_pads_off_.count;
+  circle.set_blocked(true); CHECK(!light.on);
+  circle.on_set_profile(1); CHECK(circle.is_blocked() && circle.base_profile_ == 1);  // kept for later
+  circle.set_blocked(false); CHECK(!light.on);
+  CHECK(circle.on_pads_on_.count + circle.on_pads_off_.count == sounds);
+  circle.on_clear_control_layer(3, 4); circle.on_clear_control_layer(0, 0);
+  circle.on_set_profile(0);
+}
+
 int main() {
   circle.set_strip(0, &ring_state);
   circle.setup();
@@ -405,6 +464,7 @@ int main() {
   test_json();
   test_activate();
   test_activate_triggers();
+  test_pads_and_block();
   puts(failures ? "FAILED" : "all checks passed");
   return failures ? 1 : 0;
 }

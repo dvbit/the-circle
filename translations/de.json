@@ -26,6 +26,10 @@
     "text": {
       "entity_id_input": { "name": "Entitäts-ID" },
       "profile_name": { "name": "Profilname" }
+    },
+    "switch": {
+      "block": { "name": "Sperre" },
+      "system_sounds": { "name": "Systemtöne" }
     }
   }
 }

@@ -37,7 +37,7 @@ Dell'alone non si vedono i LED, solo la luce. La scheda, i sensori e l'alimentat
 - **Avvisi**: il campanello, un allarme o un timer finito richiamano il loro profilo e fanno suonare il cicalino; poi torna il profilo precedente.
 - **Luce d'atmosfera**: arcobaleni, onde, scintille e tinte unite.
 - **Si accorge di ciò che ha intorno**: può accendersi solo se c'è qualcuno vicino, o solo se la stanza è buia.
-- **Comandi touch**: quattro tasti sull'oggetto cambiano profilo, con un breve bip.
+- **Comandi touch**: quattro tasti sull'oggetto cambiano profilo, con un breve bip. Due tasti insieme spengono tutto e lo tengono spento, qualunque cosa facciano le automazioni.
 - **Dieci profili** restano sulla scheda, che li conserva anche senza corrente. Si modificano da Home Assistant con la [card](https://github.com/dvbit/the-circle-card), mentre è in funzione.
 
 ## Hardware
@@ -1735,6 +1735,58 @@ Iniziano tutte con `esphome.<dispositivo>_`, come `esphome.the_circle_set_profil
 Right e OK mostrano il profilo successivo, Left ed Esc il precedente, dal primo all'ultimo e poi da capo.
 
 Anche la pagina web della scheda può modificare i livelli: scegli profilo, strip e livello, poi la primitiva, i parametri, il colore e l'entità. Non mostra i valori già salvati, quindi la card è più comoda.
+
+### Due tasti insieme
+
+Premendo due tasti qualsiasi entro un quarto di secondo gli anelli si spengono e si **bloccano**, con una scala discendente. Premendo di nuovo due tasti torna l'ultimo profilo scelto, con una scala ascendente. Se gli anelli erano soltanto spenti, due tasti li accendono.
+
+Mentre The Circle è bloccata:
+
+- Gli anelli restano spenti. Se un'automazione o una persona li accende da Home Assistant, si rispengono subito. Le automazioni basate su presenza o radar non vanno modificate.
+- Le regole Attiva profilo non fanno nulla, e ciò che si sono perse non viene recuperato dopo. Le regole del cicalino e i suoni di rete tacciono.
+- Un tasto da solo non fa nulla.
+- Il blocco resta dopo un riavvio e dopo un'interruzione di corrente.
+
+L'interruttore `Block` mette e toglie il blocco da Home Assistant, senza suoni. Toglierlo da lì non accende gli anelli. Per evitare che un'automazione ci provi, usa l'interruttore come condizione:
+
+```yaml
+conditions:
+  - condition: state
+    entity_id: switch.the_circle_block
+    state: "off"
+```
+
+### Suoni della scheda
+
+| Suono | Quando |
+| --- | --- |
+| Bip | Un tasto premuto, un quarto di secondo dopo |
+| Scala discendente, scala ascendente | Due tasti: anelli spenti, anelli accesi |
+| Melodia di avvio | Arriva la corrente; non dopo un aggiornamento o un riavvio automatico |
+| Rete connessa | Il WiFi si collega dopo un avvio, o torna dopo una perdita segnalata |
+| Rete persa | Il WiFi manca da 10 secondi, una volta sola |
+
+L'interruttore `System Sounds` silenzia gli ultimi tre. Le melodie sono in `the-circle.yaml` in formato RTTTL e si possono cambiare lì. In una configurazione tua, chiama `pad_pressed` da ogni tasto e assegna i suoni al componente:
+
+```yaml
+the_circle:
+  # ...le opzioni mostrate in Installazione
+  on_pad:        # un tasto da solo
+    - script.execute: touch_beep
+  on_pads_off:   # due tasti, anelli spenti
+    - rtttl.play: "off:d=16,o=5,b=240:c6,b,a,g,f,e,d,c"
+  on_pads_on:    # due tasti, anelli accesi
+    - rtttl.play: "on:d=16,o=5,b=240:c,d,e,f,g,a,b,c6"
+
+binary_sensor:
+  - platform: esp32_touch
+    name: "Touch Right"
+    pin: GPIO15
+    threshold: 330
+    on_press:
+      # Un numero diverso per ogni tasto, poi +1 (successivo) o -1 (profilo precedente)
+      - lambda: id(circle).pad_pressed(2, 1);
+```
 
 ## Package di Home Assistant
 

@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include "esphome/core/automation.h"
 #include "esphome/core/component.h"
 #include "esphome/core/color.h"
 #include "esphome/core/preferences.h"
@@ -27,6 +28,7 @@
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/core/string_ref.h"
 
+#include "pads.h"
 #include "primitive.h"
 #include "profile.h"
 #include "renderer.h"
@@ -39,11 +41,18 @@
 #include <functional>
 #include <vector>
 
+#ifdef USE_ESP32
+#include <esp_system.h>
+#endif
+
 namespace esphome {
 namespace the_circle {
 
 // ── Max LED count across all strips (for work buffer allocation) ─────────
 static const int MAX_LEDS = 300;
+
+/// Flash key of the block. The profiles use STORAGE_HASH_BASE and above.
+static const uint32_t BLOCK_HASH = STORAGE_HASH_BASE - 1;
 
 /**
  * TheCircleComponent
@@ -85,6 +94,75 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   void set_on_profile_changed(std::function<void(int)> &&callback) {
     this->on_profile_changed_ = std::move(callback);
   }
+
+  // ── Touch pads and block ───────────────────────────────────────────────
+  // Ref: docs/SPEC.md – "Release 3.5"
+
+  /**
+   * A touch pad was pressed (call it from on_press in the YAML).
+   * Alone, it changes profile a quarter of a second later. Together with
+   * another pad, it switches the rings off and blocks them, or back on.
+   * @param pad   Any number, different for each pad
+   * @param step  +1 next profile, -1 previous profile
+   */
+  void pad_pressed(int pad, int step) {
+    if (!this->pads_.press(pad, step, millis())) return;
+    if (!this->blocked_ && lights_on_()) {
+      ESP_LOGI("the_circle", "Two pads: rings off");
+      set_blocked(true);
+      this->on_pads_off_.trigger();
+      return;
+    }
+    ESP_LOGI("the_circle", "Two pads: rings on");
+    set_blocked(false);
+    on_set_profile(this->base_profile_);  // the last one chosen
+    for (auto *light : this->light_states_) {
+      if (light != nullptr && !light->remote_values.is_on()) light->turn_on().perform();
+    }
+    this->on_pads_on_.trigger();
+  }
+
+  bool is_blocked() const { return this->blocked_; }
+
+  /**
+   * While blocked, the rings stay black whoever switches them on, the activate
+   * rules do nothing and the buzzer rules are silent. Unblocking does not
+   * switch the rings on. Kept in flash, so that it survives a power cut.
+   */
+  void set_blocked(bool blocked) {
+    if (blocked == this->blocked_) return;
+    this->blocked_ = blocked;
+    ESP_LOGI("the_circle", "Block %s", blocked ? "on" : "off");
+    if (!this->block_pref_.save(&this->blocked_) || !this->block_pref_.sync()) {
+      ESP_LOGE("the_circle", "Cannot save the block");
+    }
+    if (!blocked) return;
+
+    if (this->buzzer_playing_) {
+      this->buzzer_output_->set_level(0.0f);
+      this->buzzer_playing_ = false;
+    }
+    this->activations_.clear();
+    if (this->current_profile_ != this->base_profile_) show_profile_(this->base_profile_);
+    for (auto *light : this->light_states_) {
+      if (light != nullptr && light->remote_values.is_on()) light->turn_off().perform();
+    }
+  }
+
+  /// True after power was applied; false after an update or any other restart.
+  /// Ref: ESP-IDF, esp_reset_reason()
+  static bool powered_on() {
+#ifdef USE_ESP32
+    return esp_reset_reason() == ESP_RST_POWERON;
+#else
+    return true;
+#endif
+  }
+
+  // Automations of the YAML: on_pad, on_pads_off, on_pads_on
+  Trigger<> *get_on_pad_trigger() { return &this->on_pad_; }
+  Trigger<> *get_on_pads_off_trigger() { return &this->on_pads_off_; }
+  Trigger<> *get_on_pads_on_trigger() { return &this->on_pads_on_; }
 
   // ── JSON export, for the api.respond actions in the YAML ───────────────
   // Home Assistant rejects states over 255 characters, so the JSON travels as
@@ -258,6 +336,11 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       resubscribe_all_entities_();
     }
 
+    // ── Restore the block ─────────────────────────────────────────────────
+    this->block_pref_ = global_preferences->make_preference<bool>(BLOCK_HASH);
+    if (!this->block_pref_.load(&this->blocked_)) this->blocked_ = false;
+    if (this->blocked_) ESP_LOGI("the_circle", "Block restored: the rings stay off");
+
     // Publish the initial state
     if (this->on_profile_changed_) this->on_profile_changed_(this->current_profile_);
     notify_changed_();
@@ -268,11 +351,12 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
   /**
    * loop() – called every ~16ms.
-   * 1. Switch profile if an activate rule starts or ends
-   * 2. Inject local sensor values into control primitives
-   * 3. Evaluate triggers (buzzer)
-   * 4. Evaluate gates → if blocked, render black
-   * 5. Render visual layers onto strips
+   * 1. Change profile if a pad was pressed alone
+   * 2. Switch profile if an activate rule starts or ends
+   * 3. Inject local sensor values into control primitives
+   * 4. Evaluate triggers (buzzer)
+   * 5. Evaluate block and gates → if closed, render black
+   * 6. Render visual layers onto strips
    */
   void loop() override {
     uint32_t now = millis();
@@ -283,6 +367,13 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
 
     // ── Continue a requested save, one slot per frame ────────────────
     this->storage_.step(this->profiles_, this->num_profiles_, this->base_profile_);
+
+    // ── A pad pressed alone; it does nothing while blocked ────────────
+    const int step = this->pads_.take_single(now);
+    if (step != 0 && !this->blocked_) {
+      this->on_pad_.trigger();
+      if (step > 0) next_profile(); else prev_profile();
+    }
 
     // ── Rules that show a profile (activate), whatever profile is shown ──
     evaluate_activations_(now);
@@ -295,8 +386,8 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     // ── Evaluate triggers (buzzer) ───────────────────────────────────
     evaluate_triggers_(active, now);
 
-    // ── Evaluate gates (lux, mmwave, ha_presence) ────────────────────
-    bool gates_allow = active.evaluate_gates();
+    // ── Evaluate block and gates (lux, mmwave, ha_presence) ──────────
+    bool gates_allow = !this->blocked_ && active.evaluate_gates();
 
     for (int s = 0; s < MAX_STRIPS; s++) {
       if (this->lights_[s] == nullptr) continue;
@@ -334,6 +425,21 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
   Profile profiles_[MAX_PROFILES_DEFAULT];
   int current_profile_{0};  // on the rings now
   int base_profile_{0};     // where the activate rules go back to; the one saved to flash
+
+  // ── Touch pads and block ───────────────────────────────────────────────
+  Pads pads_;
+  bool blocked_{false};
+  ESPPreferenceObject block_pref_;
+  Trigger<> on_pad_;       // one pad alone
+  Trigger<> on_pads_off_;  // two pads, rings switched off
+  Trigger<> on_pads_on_;   // two pads, rings switched on
+
+  bool lights_on_() const {
+    for (auto *light : this->light_states_) {
+      if (light != nullptr && light->remote_values.is_on()) return true;
+    }
+    return false;
+  }
 
   // ── Activate rules in progress ────────────────────────────────────────
   // Oldest first: the last one is shown. At most one per profile.
@@ -541,6 +647,10 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
     for (int p = 0; p < this->num_profiles_; p++) {
       auto *rule = activate_rule_(p);
       if (!rule || !rule->take_trigger()) continue;
+      if (this->blocked_) {  // lost, not postponed
+        ESP_LOGD("the_circle", "Activate: rule of profile %d ignored, blocked", p);
+        continue;
+      }
       changed = true;
 
       if (rule->stays()) {
@@ -628,7 +738,7 @@ class TheCircleComponent : public Component, public api::CustomAPIDevice {
       if (!cl.enabled || !cl.primitive) continue;
       if (cl.primitive->type != PRIM_BUZZER) continue;
 
-      if (cl.primitive->evaluate_trigger(now)) {
+      if (cl.primitive->evaluate_trigger(now) && !this->blocked_) {
         auto *bp = static_cast<BuzzerPrimitive *>(cl.primitive);
         start_buzzer_preset_(bp->get_sound_preset(), now);
       }

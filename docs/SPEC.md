@@ -15,6 +15,7 @@ The work starts from firmware 2.2 and The Circle Card 1.2. The component stays g
 | 3.2 | Repeat, Wave, Countdown, Series | 2.2: the four new types |
 | 3.3 | Activate, a rule that shows its profile when a binary sensor turns on | 2.3: the new rule |
 | 3.4 | Activate starts when the entity turns on, turns off or changes | 2.4: choice of the trigger |
+| 3.5 | Two pads together: rings off and blocked; start-up and network tunes | no change |
 
 Each release is compiled, reviewed and installed only after approval.
 
@@ -189,6 +190,29 @@ Acceptance: every point above is covered by `tests/test_layers.cpp`, and the sav
 5. `get_profiles` reports `triggers: 3`; card 2.4 offers the choice only if it is there.
 
 Acceptance: every point above is covered by `tests/test_layers.cpp`.
+
+## Release 3.5: two pads, block and sounds
+
+Two pads, any two, pressed within 0.25 s:
+
+1. With a ring on: all rings go off and the block is set. With all rings off, or blocked: the block is cleared and the last profile chosen comes back.
+2. A single pad acts 0.25 s after the press, beep included, so that a pair does not change the profile. For one second after a pair, a third finger does nothing.
+
+While blocked:
+
+3. The rings are drawn black, and a light switched on by anyone goes off at once.
+4. The Activate rules in progress end, and new triggers are lost, not postponed. Buzzer rules, network tunes and the start-up tune are silent. A single pad does nothing.
+5. The block is written to flash at once and survives a restart.
+6. The `Block` switch shows, sets and clears it. Clearing it from Home Assistant does not switch the rings on. A profile chosen meanwhile is kept for later.
+
+Sounds:
+
+7. Two pads: a scale of about half a second, down when the rings go off, up when they come back. It always plays, and only for the pads.
+8. Start-up: when power is applied, not after an update or an automatic restart. Without WiFi, ESPHome restarts the board every 15 minutes (`reboot_timeout`).
+9. Network connected: the first connection after a start, or the return after an announced loss. Network lost: once, after 10 s without WiFi. "Network" is WiFi, not Home Assistant.
+10. The `System Sounds` switch turns off the sounds of points 8 and 9.
+
+Acceptance: points 1 to 6 are covered by `tests/test_layers.cpp`, the lights and sounds are checked on the board.
 
 ## Example setups
 
